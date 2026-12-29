@@ -249,6 +249,74 @@ fn main() -> powermkt_core::Result<()> {
 
 ---
 
+## Python, R & Stata Wrappers (Zero Extra Crates)
+
+Economics and finance researchers can call the compiled `powermkt` (`powermkt-cli`) binary directly from **Python**, **R**, or **Stata** with zero extra Rust crates or native FFI toolchains. Build once with `cargo build --release` (all three wrappers auto-discover `POWERMKT_BIN`, `$CARGO_TARGET_DIR/{release,debug}/powermkt`, `target/{release,debug}/powermkt`, or `PATH`).
+
+### Python ([`wrappers/python/powermkt_py.py`](wrappers/python/powermkt_py.py))
+
+Marshals CSV paths, `pandas.DataFrame` / `polars.DataFrame`, column dicts, row-dict lists, or structured NumPy arrays automatically via temporary CSV/JSON files and returns IEEE-754 `numpy.ndarray` (`dtype=np.float64`) arrays for every numeric vector (`linear_slopes`, `decomposition_array`, `rsi_quantiles_array`, `hourly_competitive_prices_full`, `cournot_firm_quantities_mw`, `warm_runs_ms`).
+
+```python
+import sys
+sys.path.insert(0, "wrappers/python")
+import powermkt_py as pm
+
+res = pm.estimate("benchmarks/data/parity.csv", draws=30, bootstrap=200, elasticity=-0.2)
+print(res["bbw"]["weighted_lerner_index"], res["bbw_decomposition_array"])
+
+# Individual models accept DataFrames, dicts, or CSV paths directly:
+sfe = pm.sfe(cost_slopes=[0.02, 0.05, 0.10], demand_slope=8.0)  # sfe["linear_slopes"] -> np.ndarray
+par = pm.parity("benchmarks/data/parity.csv")                     # par["hourly_competitive_prices_full"] -> np.ndarray
+```
+
+Run the built-in doctests and live example:
+
+```bash
+python3 -m doctest -v wrappers/python/powermkt_py.py
+python3 wrappers/python/powermkt_py.py
+```
+
+### R ([`wrappers/r/powermkt.R`](wrappers/r/powermkt.R))
+
+Marshals `data.frame` / `data.table` inputs using `data.table::fwrite` (or passes CSV paths straight through), parses the CLI JSON output (`jsonlite` if installed, else built-in base-R RFC-8259 parser), and returns tidy R lists and `data.frame` tables.
+
+```r
+source("wrappers/r/powermkt.R")
+
+res <- powermkt_estimate("benchmarks/data/parity.csv", draws = 30L, bootstrap = 200L, elasticity = -0.2)
+print(res)
+res$bbw_decomposition   # 4-row data.frame: production_cost, inframarginal_rent, scarcity_rent, oligopoly_rent
+res$rsi_quantiles       # 9-row data.frame: p01..p99
+res$sfe_slopes          # firm supply slopes data.frame
+
+# Domain wrappers and top-level dispatcher:
+bbw_out <- powermkt_bbw(fleet_df, hours_df, draws = 30L, elasticity = -0.2)
+sfe_out <- powermkt("sfe", cost_slopes = c(0.02, 0.05, 0.10), demand_slope = 8.0)
+```
+
+### Stata ([`wrappers/stata/powermkt.ado`](wrappers/stata/powermkt.ado))
+
+Wraps `powermkt` via `tempfile` CSV export (`export delimited`) + `shell`, parses JSON in built-in Mata (zero SSC packages), posts exact 1×1 `e(b)` / `e(V)` for BBW Lerner inference (`estimate`/`bbw`), and stores all scalars and `sfe_slopes` matrix into both `e()` and `r()`.
+
+```stata
+adopath ++ "wrappers/stata"
+
+* Run directly on a CSV file:
+powermkt estimate using "benchmarks/data/parity.csv", draws(30) bootstrap(200) elasticity(-0.2)
+ereturn list
+return list
+display "BBW Lerner = " %6.4f e(bbw_lerner) " (HAC SE = " %6.4f e(bbw_lerner_hac_se) ")"
+
+* Or run directly on the dataset currently in memory:
+import delimited "benchmarks/data/parity.csv", clear
+powermkt bbw, draws(30) bootstrap(200) elasticity(-0.2)
+powermkt sfe, costslopes("0.02,0.05,0.10") slope(8.0)
+matrix list e(sfe_slopes)
+```
+
+---
+
 ## Numerical Parity & Verification
 
 Cross-engine parity is checked across **175 fields** (competitive clearing prices, BBW rents & DWL, HAC/CR1 inference, PSI/RSI/TPS/HHI, Sheffrin OLS, Lerner indices, single-node Cournot, 3-bus POOLCO/DC-OPF/Bilateral LCPs, and asymmetric SFE ODE) at target tolerance **`1e-9`** (`overall_pass = true` in [`benchmarks/parity_summary.json`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/parity_summary.json)).
@@ -310,6 +378,10 @@ powermkt-rs/
 │       ├── src/main.rs
 │       └── tests/              # cli_tests.rs (4), cli_integration.rs (2)
 ├── benchmarks/                 # Python, R 4.6.2, StataNow 19.5 SE harnesses & JSON results
+├── wrappers/                   # Zero-extra-crate foreign-language wrappers
+│   ├── python/powermkt_py.py   # Python + NumPy wrapper with runnable doctests
+│   ├── r/powermkt.R            # R + data.table::fwrite tidy list/data.frame wrapper
+│   └── stata/powermkt.ado      # Stata .ado + Mata JSON wrapper -> e() & r() scalars
 ├── docs/                       # MATH_SPEC.md, DATA_PROVENANCE.md, AUDIT_REPORT.md
 └── scripts/verify.sh           # 4-gate local CI script
 ```
