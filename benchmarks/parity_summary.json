@@ -1,0 +1,1048 @@
+{
+  "overall_pass": true,
+  "tolerance": 1e-09,
+  "rust_binary": "/tmp/rust-econ-fleet/target/release/powermkt",
+  "parity": {
+    "parity_csv": {
+      "dataset": "parity.csv",
+      "fields_compared": 175,
+      "tolerance": 1e-09,
+      "strict_abs_pass": false,
+      "unit_scale_abs_pass": true,
+      "strict_rel_pass": true,
+      "residuals_pass": true,
+      "pvalue_tail_pass": true,
+      "max_pvalue_true_rel_diff": 6.419201526502561e-14,
+      "worst_pvalue_field": "pivotal_full_capacity.diagnostics.sheffrin_rsi_hac_p_value",
+      "pass": true,
+      "max_abs_diff": 1.4901161193847656e-08,
+      "worst_abs_field": "bbw_efor_derated.total_inframarginal_rent",
+      "max_rel_diff": 8.293831609132754e-13,
+      "worst_rel_field": "sfe_parity.ode_terminal_slopes[len=3,worst=2]",
+      "groups": {
+        "competitive_prices": {
+          "count": 5,
+          "max_abs_diff": 1.4210854715202004e-14,
+          "worst_abs_field": "bbw_efor_derated.weighted_competitive_price",
+          "max_rel_diff": 2.2074098235000166e-16,
+          "worst_rel_field": "bbw_full_capacity.weighted_competitive_price"
+        },
+        "bbw_rents": {
+          "count": 16,
+          "max_abs_diff": 1.4901161193847656e-08,
+          "worst_abs_field": "bbw_efor_derated.total_inframarginal_rent",
+          "max_rel_diff": 2.2921690558302462e-15,
+          "worst_rel_field": "cournot_single_node.total_production_cost"
+        },
+        "rsi_psi_hhi": {
+          "count": 72,
+          "max_abs_diff": 2.9700686354772188e-12,
+          "worst_abs_field": "pivotal_full_capacity.diagnostics.sheffrin_rsi_slope",
+          "max_rel_diff": 2.9055490520966616e-14,
+          "worst_rel_field": "pivotal_full_capacity.diagnostics.sheffrin_rsi_slope"
+        },
+        "lerner_index": {
+          "count": 13,
+          "max_abs_diff": 4.773959005888173e-15,
+          "worst_abs_field": "sfe_parity.shock_400_weighted_lerner",
+          "max_rel_diff": 4.773959005888173e-15,
+          "worst_rel_field": "sfe_parity.shock_400_weighted_lerner"
+        },
+        "cournot_quantities_and_prices": {
+          "count": 43,
+          "max_abs_diff": 4.190951585769653e-09,
+          "worst_abs_field": "cournot_single_node.total_producer_surplus",
+          "max_rel_diff": 9.531334652781666e-15,
+          "worst_rel_field": "cournot_single_node.total_producer_surplus"
+        },
+        "sfe_ode": {
+          "count": 6,
+          "max_abs_diff": 9.413270163349807e-11,
+          "worst_abs_field": "sfe_parity.shock_400_total_quantity_mw",
+          "max_rel_diff": 8.293831609132754e-13,
+          "worst_rel_field": "sfe_parity.ode_terminal_slopes[len=3,worst=2]"
+        }
+      },
+      "residuals": {
+        "rust_cournot_kkt": 3.410605131648481e-13,
+        "python_cournot_kkt": 3.623767952376511e-13,
+        "rust_bbw_full_decomp_resid": 0,
+        "rust_bbw_derated_decomp_resid": 0,
+        "rust_sfe_max_ode_linear_err": 1.0913936421275139e-11,
+        "python_sfe_max_ode_linear_err": 2.6773250283440575e-11,
+        "rust_3bus_poolco_kkt": 1.4210854715202004e-14,
+        "python_3bus_poolco_kkt": 2.842170943040401e-14,
+        "rust_3bus_dcopf_kkt": 1.4210854715202004e-14,
+        "python_3bus_dcopf_kkt": 5.684341886080802e-14,
+        "rust_3bus_bilateral_kkt": 1.4210854715202004e-14,
+        "python_3bus_bilateral_kkt": 1.0658141036401503e-13
+      },
+      "failed_abs_fields": [
+        {
+          "path": "bbw_efor_derated.total_deadweight_loss",
+          "rust": 714472.0750376635,
+          "python": 714472.0750376647,
+          "abs_diff": 1.280568540096283e-09,
+          "rel_diff": 1.7923283286177074e-15
+        },
+        {
+          "path": "bbw_efor_derated.total_inframarginal_rent",
+          "rust": 8616224.932542354,
+          "python": 8616224.932542339,
+          "abs_diff": 1.4901161193847656e-08,
+          "rel_diff": 1.7294303840151558e-15
+        },
+        {
+          "path": "bbw_efor_derated.total_oligopoly_rent",
+          "rust": 12403613.987879727,
+          "python": 12403613.987879723,
+          "abs_diff": 3.725290298461914e-09,
+          "rel_diff": 3.0033910295032616e-16
+        },
+        {
+          "path": "bbw_efor_derated.total_production_cost",
+          "rust": 94171235.37805375,
+          "python": 94171235.37805377,
+          "abs_diff": 1.4901161193847656e-08,
+          "rel_diff": 1.5823474263692534e-16
+        },
+        {
+          "path": "bbw_full_capacity.total_inframarginal_rent",
+          "rust": 7216183.461107943,
+          "python": 7216183.461107947,
+          "abs_diff": 3.725290298461914e-09,
+          "rel_diff": 5.162410737669835e-16
+        },
+        {
+          "path": "bbw_full_capacity.total_production_cost",
+          "rust": 93763002.17952083,
+          "python": 93763002.17952082,
+          "abs_diff": 1.4901161193847656e-08,
+          "rel_diff": 1.5892367828962588e-16
+        },
+        {
+          "path": "cournot_firm_profits[len=6,worst=5]",
+          "rust": 159478.67515422596,
+          "python": 159478.67515422718,
+          "abs_diff": 1.2223608791828156e-09,
+          "rel_diff": 7.664729331371144e-15
+        },
+        {
+          "path": "cournot_single_node.total_consumer_surplus",
+          "rust": 1131861.6662506931,
+          "python": 1131861.66625069,
+          "abs_diff": 3.259629011154175e-09,
+          "rel_diff": 2.8798828587876368e-15
+        },
+        {
+          "path": "cournot_single_node.total_producer_surplus",
+          "rust": 439702.49062092346,
+          "python": 439702.49062092765,
+          "abs_diff": 4.190951585769653e-09,
+          "rel_diff": 9.531334652781666e-15
+        },
+        {
+          "path": "cournot_single_node.total_production_cost",
+          "rust": 558671.0704601373,
+          "python": 558671.070460136,
+          "abs_diff": 1.280568540096283e-09,
+          "rel_diff": 2.2921690558302462e-15
+        }
+      ],
+      "failed_rel_fields": [],
+      "failed_pvalue_tail_fields": []
+    },
+    "scale_csv": {
+      "dataset": "scale.csv",
+      "fields_compared": 175,
+      "tolerance": 1e-09,
+      "strict_abs_pass": false,
+      "unit_scale_abs_pass": true,
+      "strict_rel_pass": true,
+      "residuals_pass": true,
+      "pvalue_tail_pass": true,
+      "max_pvalue_true_rel_diff": 1.0287402525949394e-12,
+      "worst_pvalue_field": "pivotal_full_capacity.diagnostics.welch_p_value",
+      "pass": true,
+      "max_abs_diff": 4.57763671875e-05,
+      "worst_abs_field": "bbw_efor_derated.total_production_cost",
+      "max_rel_diff": 8.293831609132754e-13,
+      "worst_rel_field": "sfe_parity.ode_terminal_slopes[len=3,worst=2]",
+      "groups": {
+        "competitive_prices": {
+          "count": 5,
+          "max_abs_diff": 2.1316282072803006e-14,
+          "worst_abs_field": "bbw_full_capacity.weighted_competitive_price",
+          "max_rel_diff": 4.440576142880443e-16,
+          "worst_rel_field": "bbw_full_capacity.weighted_competitive_price"
+        },
+        "bbw_rents": {
+          "count": 16,
+          "max_abs_diff": 4.57763671875e-05,
+          "worst_abs_field": "bbw_efor_derated.total_production_cost",
+          "max_rel_diff": 6.532024850384682e-14,
+          "worst_rel_field": "bbw_efor_derated.total_deadweight_loss"
+        },
+        "rsi_psi_hhi": {
+          "count": 72,
+          "max_abs_diff": 9.094947017729282e-13,
+          "worst_abs_field": "network_3bus_parity.bilateral.output_hhi",
+          "max_rel_diff": 3.911952623464022e-14,
+          "worst_rel_field": "pivotal_efor_derated.diagnostics.sheffrin_rsi_slope"
+        },
+        "lerner_index": {
+          "count": 13,
+          "max_abs_diff": 4.773959005888173e-15,
+          "worst_abs_field": "sfe_parity.shock_400_weighted_lerner",
+          "max_rel_diff": 4.773959005888173e-15,
+          "worst_rel_field": "sfe_parity.shock_400_weighted_lerner"
+        },
+        "cournot_quantities_and_prices": {
+          "count": 43,
+          "max_abs_diff": 5.029141902923584e-08,
+          "worst_abs_field": "cournot_single_node.total_producer_surplus",
+          "max_rel_diff": 8.696642835641094e-14,
+          "worst_rel_field": "cournot_firm_quantities_mw[len=324,worst=193]"
+        },
+        "sfe_ode": {
+          "count": 6,
+          "max_abs_diff": 9.413270163349807e-11,
+          "worst_abs_field": "sfe_parity.shock_400_total_quantity_mw",
+          "max_rel_diff": 8.293831609132754e-13,
+          "worst_rel_field": "sfe_parity.ode_terminal_slopes[len=3,worst=2]"
+        }
+      },
+      "residuals": {
+        "rust_cournot_kkt": 4.902744876744691e-13,
+        "python_cournot_kkt": 3.126388037344441e-13,
+        "rust_bbw_full_decomp_resid": 0,
+        "rust_bbw_derated_decomp_resid": 0,
+        "rust_sfe_max_ode_linear_err": 1.0913936421275139e-11,
+        "python_sfe_max_ode_linear_err": 2.6773250283440575e-11,
+        "rust_3bus_poolco_kkt": 1.4210854715202004e-14,
+        "python_3bus_poolco_kkt": 2.842170943040401e-14,
+        "rust_3bus_dcopf_kkt": 1.4210854715202004e-14,
+        "python_3bus_dcopf_kkt": 5.684341886080802e-14,
+        "rust_3bus_bilateral_kkt": 1.4210854715202004e-14,
+        "python_3bus_bilateral_kkt": 1.0658141036401503e-13
+      },
+      "failed_abs_fields": [
+        {
+          "path": "bbw_efor_derated.inference.analytic_se_total_rent",
+          "rust": 2055683707.039672,
+          "python": 2055683707.0396724,
+          "abs_diff": 4.76837158203125e-07,
+          "rel_diff": 2.3196037239104436e-16
+        },
+        {
+          "path": "bbw_efor_derated.inference.cluster_se_total_rent",
+          "rust": 2698811117.3591113,
+          "python": 2698811117.3591123,
+          "abs_diff": 9.5367431640625e-07,
+          "rel_diff": 3.5336830735285246e-16
+        },
+        {
+          "path": "bbw_efor_derated.inference.hac_se_total_rent",
+          "rust": 2672757124.468003,
+          "python": 2672757124.4680033,
+          "abs_diff": 4.76837158203125e-07,
+          "rel_diff": 1.7840646792702374e-16
+        },
+        {
+          "path": "bbw_efor_derated.total_deadweight_loss",
+          "rust": 576699206.7678812,
+          "python": 576699206.7678435,
+          "abs_diff": 3.7670135498046875e-05,
+          "rel_diff": 6.532024850384682e-14
+        },
+        {
+          "path": "bbw_efor_derated.total_inframarginal_rent",
+          "rust": 17569291960.665558,
+          "python": 17569291960.6656,
+          "abs_diff": 4.1961669921875e-05,
+          "rel_diff": 2.388352929407709e-15
+        },
+        {
+          "path": "bbw_efor_derated.total_observed_expenditure",
+          "rust": 128781469606.1739,
+          "python": 128781469606.17389,
+          "abs_diff": 1.52587890625e-05,
+          "rel_diff": 1.1848590569095728e-16
+        },
+        {
+          "path": "bbw_efor_derated.total_oligopoly_rent",
+          "rust": 11574440906.251812,
+          "python": 11574440906.25181,
+          "abs_diff": 1.9073486328125e-06,
+          "rel_diff": 1.6478969898081783e-16
+        },
+        {
+          "path": "bbw_efor_derated.total_production_cost",
+          "rust": 88968826966.11871,
+          "python": 88968826966.11867,
+          "abs_diff": 4.57763671875e-05,
+          "rel_diff": 5.145214200130195e-16
+        },
+        {
+          "path": "bbw_efor_derated.total_scarcity_rent",
+          "rust": 10668909773.137815,
+          "python": 10668909773.137817,
+          "abs_diff": 1.9073486328125e-06,
+          "rel_diff": 1.7877633922960175e-16
+        },
+        {
+          "path": "bbw_full_capacity.inference.analytic_se_total_rent",
+          "rust": 276197348.2582454,
+          "python": 276197348.25824535,
+          "abs_diff": 5.960464477539063e-08,
+          "rel_diff": 2.1580455117063652e-16
+        },
+        {
+          "path": "bbw_full_capacity.inference.cluster_se_total_rent",
+          "rust": 612596332.5471091,
+          "python": 612596332.5471092,
+          "abs_diff": 1.1920928955078125e-07,
+          "rel_diff": 1.9459680578746191e-16
+        },
+        {
+          "path": "bbw_full_capacity.total_deadweight_loss",
+          "rust": 786692360.0547884,
+          "python": 786692360.0547702,
+          "abs_diff": 1.811981201171875e-05,
+          "rel_diff": 2.303290705715921e-14
+        },
+        {
+          "path": "bbw_full_capacity.total_inframarginal_rent",
+          "rust": 12132133912.39854,
+          "python": 12132133912.39857,
+          "abs_diff": 2.86102294921875e-05,
+          "rel_diff": 2.3582190650689205e-15
+        },
+        {
+          "path": "bbw_full_capacity.total_observed_expenditure",
+          "rust": 128781469606.1739,
+          "python": 128781469606.17389,
+          "abs_diff": 1.52587890625e-05,
+          "rel_diff": 1.1848590569095728e-16
+        },
+        {
+          "path": "bbw_full_capacity.total_oligopoly_rent",
+          "rust": 28551472224.271038,
+          "python": 28551472224.27104,
+          "abs_diff": 3.814697265625e-06,
+          "rel_diff": 1.336077255722807e-16
+        }
+      ],
+      "failed_rel_fields": [],
+      "failed_pvalue_tail_fields": []
+    }
+  },
+  "cross_engine_parity": {
+    "rust_vs_stata": {
+      "parity_csv": {
+        "dataset": "parity.csv (Rust vs StataNow)",
+        "fields_compared": 175,
+        "tolerance": 1e-09,
+        "strict_abs_pass": false,
+        "unit_scale_abs_pass": true,
+        "strict_rel_pass": true,
+        "residuals_pass": true,
+        "pvalue_tail_pass": true,
+        "max_pvalue_true_rel_diff": 2.5247387808393663e-14,
+        "worst_pvalue_field": "pivotal_efor_derated.diagnostics.welch_p_value",
+        "pass": true,
+        "max_abs_diff": 1.4901161193847656e-08,
+        "worst_abs_field": "bbw_efor_derated.total_inframarginal_rent",
+        "max_rel_diff": 5.0579643455203803e-14,
+        "worst_rel_field": "sfe_parity.shock_400_total_quantity_mw",
+        "groups": {
+          "competitive_prices": {
+            "count": 5,
+            "max_abs_diff": 0.0,
+            "worst_abs_field": "bbw_efor_derated.weighted_competitive_price",
+            "max_rel_diff": 0.0,
+            "worst_rel_field": "bbw_efor_derated.weighted_competitive_price"
+          },
+          "bbw_rents": {
+            "count": 16,
+            "max_abs_diff": 1.4901161193847656e-08,
+            "worst_abs_field": "bbw_efor_derated.total_inframarginal_rent",
+            "max_rel_diff": 2.2921690558302462e-15,
+            "worst_rel_field": "cournot_single_node.total_production_cost"
+          },
+          "rsi_psi_hhi": {
+            "count": 72,
+            "max_abs_diff": 9.094947017729282e-13,
+            "worst_abs_field": "cournot_single_node.output_hhi",
+            "max_rel_diff": 4.5247021448655836e-15,
+            "worst_rel_field": "pivotal_efor_derated.diagnostics.sheffrin_rsi_slope"
+          },
+          "lerner_index": {
+            "count": 13,
+            "max_abs_diff": 4.773959005888173e-15,
+            "worst_abs_field": "sfe_parity.shock_400_weighted_lerner",
+            "max_rel_diff": 4.773959005888173e-15,
+            "worst_rel_field": "sfe_parity.shock_400_weighted_lerner"
+          },
+          "cournot_quantities_and_prices": {
+            "count": 43,
+            "max_abs_diff": 4.190951585769653e-09,
+            "worst_abs_field": "cournot_single_node.total_producer_surplus",
+            "max_rel_diff": 9.531334652781666e-15,
+            "worst_rel_field": "cournot_single_node.total_producer_surplus"
+          },
+          "sfe_ode": {
+            "count": 6,
+            "max_abs_diff": 9.390532795805484e-11,
+            "worst_abs_field": "sfe_parity.shock_400_total_quantity_mw",
+            "max_rel_diff": 5.0579643455203803e-14,
+            "worst_rel_field": "sfe_parity.shock_400_total_quantity_mw"
+          }
+        },
+        "residuals": {
+          "rust_cournot_kkt": 3.410605131648481e-13,
+          "python_cournot_kkt": 3.623767952376511e-13,
+          "rust_bbw_full_decomp_resid": 0,
+          "rust_bbw_derated_decomp_resid": 0,
+          "rust_sfe_max_ode_linear_err": 1.0913936421275139e-11,
+          "python_sfe_max_ode_linear_err": 1.0686562745831907e-11,
+          "rust_3bus_poolco_kkt": 1.4210854715202004e-14,
+          "python_3bus_poolco_kkt": 2.1316282072803006e-14,
+          "rust_3bus_dcopf_kkt": 1.4210854715202004e-14,
+          "python_3bus_dcopf_kkt": 5.684341886080802e-14,
+          "rust_3bus_bilateral_kkt": 1.4210854715202004e-14,
+          "python_3bus_bilateral_kkt": 1.1013412404281553e-13
+        },
+        "failed_abs_fields": [
+          {
+            "path": "bbw_efor_derated.total_deadweight_loss",
+            "rust": 714472.0750376635,
+            "python": 714472.0750376646,
+            "abs_diff": 1.1641532182693481e-09,
+            "rel_diff": 1.6293893896524618e-15
+          },
+          {
+            "path": "bbw_efor_derated.total_inframarginal_rent",
+            "rust": 8616224.932542354,
+            "python": 8616224.932542339,
+            "abs_diff": 1.4901161193847656e-08,
+            "rel_diff": 1.7294303840151558e-15
+          },
+          {
+            "path": "bbw_efor_derated.total_production_cost",
+            "rust": 94171235.37805375,
+            "python": 94171235.37805377,
+            "abs_diff": 1.4901161193847656e-08,
+            "rel_diff": 1.5823474263692534e-16
+          },
+          {
+            "path": "bbw_full_capacity.total_inframarginal_rent",
+            "rust": 7216183.461107943,
+            "python": 7216183.461107947,
+            "abs_diff": 3.725290298461914e-09,
+            "rel_diff": 5.162410737669835e-16
+          },
+          {
+            "path": "cournot_firm_profits[len=6,worst=5]",
+            "rust": 159478.67515422596,
+            "python": 159478.67515422718,
+            "abs_diff": 1.2223608791828156e-09,
+            "rel_diff": 7.664729331371144e-15
+          },
+          {
+            "path": "cournot_single_node.total_consumer_surplus",
+            "rust": 1131861.6662506931,
+            "python": 1131861.66625069,
+            "abs_diff": 3.259629011154175e-09,
+            "rel_diff": 2.8798828587876368e-15
+          },
+          {
+            "path": "cournot_single_node.total_producer_surplus",
+            "rust": 439702.49062092346,
+            "python": 439702.49062092765,
+            "abs_diff": 4.190951585769653e-09,
+            "rel_diff": 9.531334652781666e-15
+          },
+          {
+            "path": "cournot_single_node.total_production_cost",
+            "rust": 558671.0704601373,
+            "python": 558671.070460136,
+            "abs_diff": 1.280568540096283e-09,
+            "rel_diff": 2.2921690558302462e-15
+          }
+        ],
+        "failed_rel_fields": [],
+        "failed_pvalue_tail_fields": []
+      },
+      "scale_csv": {
+        "dataset": "scale.csv (Rust vs StataNow)",
+        "fields_compared": 175,
+        "tolerance": 1e-09,
+        "strict_abs_pass": false,
+        "unit_scale_abs_pass": true,
+        "strict_rel_pass": true,
+        "residuals_pass": true,
+        "pvalue_tail_pass": true,
+        "max_pvalue_true_rel_diff": 1.137446318623221e-12,
+        "worst_pvalue_field": "pivotal_full_capacity.diagnostics.welch_p_value",
+        "pass": true,
+        "max_abs_diff": 4.57763671875e-05,
+        "worst_abs_field": "bbw_efor_derated.total_production_cost",
+        "max_rel_diff": 6.55269581510109e-14,
+        "worst_rel_field": "bbw_efor_derated.total_deadweight_loss",
+        "groups": {
+          "competitive_prices": {
+            "count": 5,
+            "max_abs_diff": 0.0,
+            "worst_abs_field": "bbw_efor_derated.weighted_competitive_price",
+            "max_rel_diff": 0.0,
+            "worst_rel_field": "bbw_efor_derated.weighted_competitive_price"
+          },
+          "bbw_rents": {
+            "count": 16,
+            "max_abs_diff": 4.57763671875e-05,
+            "worst_abs_field": "bbw_efor_derated.total_production_cost",
+            "max_rel_diff": 6.55269581510109e-14,
+            "worst_rel_field": "bbw_efor_derated.total_deadweight_loss"
+          },
+          "rsi_psi_hhi": {
+            "count": 72,
+            "max_abs_diff": 9.094947017729282e-13,
+            "worst_abs_field": "network_3bus_parity.bilateral.output_hhi",
+            "max_rel_diff": 7.438494264988549e-15,
+            "worst_rel_field": "pivotal_full_capacity.diagnostics.sheffrin_rsi_cluster_se"
+          },
+          "lerner_index": {
+            "count": 13,
+            "max_abs_diff": 4.773959005888173e-15,
+            "worst_abs_field": "sfe_parity.shock_400_weighted_lerner",
+            "max_rel_diff": 4.773959005888173e-15,
+            "worst_rel_field": "sfe_parity.shock_400_weighted_lerner"
+          },
+          "cournot_quantities_and_prices": {
+            "count": 43,
+            "max_abs_diff": 4.0978193283081055e-08,
+            "worst_abs_field": "cournot_single_node.total_consumer_surplus",
+            "max_rel_diff": 1.631656821544955e-14,
+            "worst_rel_field": "cournot_firm_quantities_mw[len=324,worst=17]"
+          },
+          "sfe_ode": {
+            "count": 6,
+            "max_abs_diff": 9.390532795805484e-11,
+            "worst_abs_field": "sfe_parity.shock_400_total_quantity_mw",
+            "max_rel_diff": 5.0579643455203803e-14,
+            "worst_rel_field": "sfe_parity.shock_400_total_quantity_mw"
+          }
+        },
+        "residuals": {
+          "rust_cournot_kkt": 4.902744876744691e-13,
+          "python_cournot_kkt": 5.186961971048731e-13,
+          "rust_bbw_full_decomp_resid": 0,
+          "rust_bbw_derated_decomp_resid": 0,
+          "rust_sfe_max_ode_linear_err": 1.0913936421275139e-11,
+          "python_sfe_max_ode_linear_err": 1.0686562745831907e-11,
+          "rust_3bus_poolco_kkt": 1.4210854715202004e-14,
+          "python_3bus_poolco_kkt": 2.1316282072803006e-14,
+          "rust_3bus_dcopf_kkt": 1.4210854715202004e-14,
+          "python_3bus_dcopf_kkt": 5.684341886080802e-14,
+          "rust_3bus_bilateral_kkt": 1.4210854715202004e-14,
+          "python_3bus_bilateral_kkt": 1.1013412404281553e-13
+        },
+        "failed_abs_fields": [
+          {
+            "path": "bbw_efor_derated.inference.cluster_se_total_rent",
+            "rust": 2698811117.3591113,
+            "python": 2698811117.3591123,
+            "abs_diff": 9.5367431640625e-07,
+            "rel_diff": 3.5336830735285246e-16
+          },
+          {
+            "path": "bbw_efor_derated.total_deadweight_loss",
+            "rust": 576699206.7678812,
+            "python": 576699206.7678434,
+            "abs_diff": 3.7789344787597656e-05,
+            "rel_diff": 6.55269581510109e-14
+          },
+          {
+            "path": "bbw_efor_derated.total_inframarginal_rent",
+            "rust": 17569291960.665558,
+            "python": 17569291960.6656,
+            "abs_diff": 4.1961669921875e-05,
+            "rel_diff": 2.388352929407709e-15
+          },
+          {
+            "path": "bbw_efor_derated.total_production_cost",
+            "rust": 88968826966.11871,
+            "python": 88968826966.11867,
+            "abs_diff": 4.57763671875e-05,
+            "rel_diff": 5.145214200130195e-16
+          },
+          {
+            "path": "bbw_full_capacity.total_deadweight_loss",
+            "rust": 786692360.0547884,
+            "python": 786692360.0547702,
+            "abs_diff": 1.811981201171875e-05,
+            "rel_diff": 2.303290705715921e-14
+          },
+          {
+            "path": "bbw_full_capacity.total_inframarginal_rent",
+            "rust": 12132133912.39854,
+            "python": 12132133912.39857,
+            "abs_diff": 2.86102294921875e-05,
+            "rel_diff": 2.3582190650689205e-15
+          },
+          {
+            "path": "bbw_full_capacity.total_production_cost",
+            "rust": 88097863469.50432,
+            "python": 88097863469.50429,
+            "abs_diff": 3.0517578125e-05,
+            "rel_diff": 3.4640542827197936e-16
+          },
+          {
+            "path": "cournot_single_node.total_consumer_surplus",
+            "rust": 17440182.619068492,
+            "python": 17440182.619068533,
+            "abs_diff": 4.0978193283081055e-08,
+            "rel_diff": 2.3496424422916776e-15
+          },
+          {
+            "path": "cournot_single_node.total_producer_surplus",
+            "rust": 5018312.012838971,
+            "python": 5018312.012838961,
+            "abs_diff": 1.0244548320770264e-08,
+            "rel_diff": 2.0414331142743584e-15
+          },
+          {
+            "path": "cournot_single_node.total_welfare",
+            "rust": 22458494.631907463,
+            "python": 22458494.631907493,
+            "abs_diff": 2.9802322387695312e-08,
+            "rel_diff": 1.3269955478384652e-15
+          }
+        ],
+        "failed_rel_fields": [],
+        "failed_pvalue_tail_fields": []
+      }
+    },
+    "rust_vs_r": {
+      "parity_csv": {
+        "dataset": "parity.csv (Rust vs R)",
+        "fields_compared": 175,
+        "tolerance": 1e-09,
+        "strict_abs_pass": false,
+        "unit_scale_abs_pass": true,
+        "strict_rel_pass": true,
+        "residuals_pass": true,
+        "pvalue_tail_pass": true,
+        "max_pvalue_true_rel_diff": 3.6272885338114794e-14,
+        "worst_pvalue_field": "pivotal_full_capacity.diagnostics.sheffrin_rsi_hac_p_value",
+        "pass": true,
+        "max_abs_diff": 4.470348358154297e-08,
+        "worst_abs_field": "bbw_efor_derated.total_production_cost",
+        "max_rel_diff": 5.09427157026636e-13,
+        "worst_rel_field": "sfe_parity.ode_terminal_slopes[len=3,worst=2]",
+        "groups": {
+          "competitive_prices": {
+            "count": 5,
+            "max_abs_diff": 5.684341886080802e-14,
+            "worst_abs_field": "bbw_efor_derated.weighted_competitive_price",
+            "max_rel_diff": 7.78244931109682e-16,
+            "worst_rel_field": "bbw_efor_derated.weighted_competitive_price"
+          },
+          "bbw_rents": {
+            "count": 16,
+            "max_abs_diff": 4.470348358154297e-08,
+            "worst_abs_field": "bbw_efor_derated.total_production_cost",
+            "max_rel_diff": 2.9173060710566788e-15,
+            "worst_rel_field": "cournot_single_node.total_production_cost"
+          },
+          "rsi_psi_hhi": {
+            "count": 72,
+            "max_abs_diff": 2.6432189770275727e-12,
+            "worst_abs_field": "pivotal_full_capacity.diagnostics.sheffrin_rsi_slope",
+            "max_rel_diff": 2.5857996348802742e-14,
+            "worst_rel_field": "pivotal_full_capacity.diagnostics.sheffrin_rsi_slope"
+          },
+          "lerner_index": {
+            "count": 13,
+            "max_abs_diff": 4.829470157119431e-15,
+            "worst_abs_field": "sfe_parity.shock_400_weighted_lerner",
+            "max_rel_diff": 4.829470157119431e-15,
+            "worst_rel_field": "sfe_parity.shock_400_weighted_lerner"
+          },
+          "cournot_quantities_and_prices": {
+            "count": 43,
+            "max_abs_diff": 4.423782229423523e-09,
+            "worst_abs_field": "cournot_single_node.total_consumer_surplus",
+            "max_rel_diff": 9.398955004826366e-15,
+            "worst_rel_field": "cournot_single_node.total_producer_surplus"
+          },
+          "sfe_ode": {
+            "count": 6,
+            "max_abs_diff": 9.413270163349807e-11,
+            "worst_abs_field": "sfe_parity.shock_400_total_quantity_mw",
+            "max_rel_diff": 5.09427157026636e-13,
+            "worst_rel_field": "sfe_parity.ode_terminal_slopes[len=3,worst=2]"
+          }
+        },
+        "residuals": {
+          "rust_cournot_kkt": 3.410605131648481e-13,
+          "python_cournot_kkt": 3.765876499528531e-13,
+          "rust_bbw_full_decomp_resid": 0,
+          "rust_bbw_derated_decomp_resid": 0,
+          "rust_sfe_max_ode_linear_err": 1.0913936421275139e-11,
+          "python_sfe_max_ode_linear_err": 1.688249540165998e-11,
+          "rust_3bus_poolco_kkt": 1.4210854715202004e-14,
+          "python_3bus_poolco_kkt": 2.1316282072803006e-14,
+          "rust_3bus_dcopf_kkt": 1.4210854715202004e-14,
+          "python_3bus_dcopf_kkt": 5.684341886080802e-14,
+          "rust_3bus_bilateral_kkt": 1.4210854715202004e-14,
+          "python_3bus_bilateral_kkt": 1.2079226507921703e-13
+        },
+        "failed_abs_fields": [
+          {
+            "path": "bbw_efor_derated.inference.analytic_se_total_rent",
+            "rust": 16525777.574965924,
+            "python": 16525777.574965922,
+            "abs_diff": 1.862645149230957e-09,
+            "rel_diff": 1.127114981901115e-16
+          },
+          {
+            "path": "bbw_efor_derated.inference.cluster_se_total_rent",
+            "rust": 16395978.498564208,
+            "python": 16395978.49856421,
+            "abs_diff": 1.862645149230957e-09,
+            "rel_diff": 1.1360378091457415e-16
+          },
+          {
+            "path": "bbw_efor_derated.inference.hac_se_total_rent",
+            "rust": 15801170.363573313,
+            "python": 15801170.36357331,
+            "abs_diff": 1.862645149230957e-09,
+            "rel_diff": 1.1788020167955043e-16
+          },
+          {
+            "path": "bbw_efor_derated.total_inframarginal_rent",
+            "rust": 8616224.932542354,
+            "python": 8616224.932542346,
+            "abs_diff": 7.450580596923828e-09,
+            "rel_diff": 8.647151920075771e-16
+          },
+          {
+            "path": "bbw_efor_derated.total_oligopoly_rent",
+            "rust": 12403613.987879727,
+            "python": 12403613.987879725,
+            "abs_diff": 1.862645149230957e-09,
+            "rel_diff": 1.5016955147516308e-16
+          },
+          {
+            "path": "bbw_efor_derated.total_production_cost",
+            "rust": 94171235.37805375,
+            "python": 94171235.3780538,
+            "abs_diff": 4.470348358154297e-08,
+            "rel_diff": 4.747042279107759e-16
+          },
+          {
+            "path": "bbw_full_capacity.total_inframarginal_rent",
+            "rust": 7216183.461107943,
+            "python": 7216183.46110795,
+            "abs_diff": 6.51925802230835e-09,
+            "rel_diff": 9.034218790922207e-16
+          },
+          {
+            "path": "bbw_full_capacity.total_oligopoly_rent",
+            "rust": 30834802.762816742,
+            "python": 30834802.76281675,
+            "abs_diff": 7.450580596923828e-09,
+            "rel_diff": 2.4162893644023493e-16
+          },
+          {
+            "path": "bbw_full_capacity.total_production_cost",
+            "rust": 93763002.17952083,
+            "python": 93763002.1795208,
+            "abs_diff": 2.9802322387695312e-08,
+            "rel_diff": 3.178473565792518e-16
+          },
+          {
+            "path": "cournot_firm_profits[len=6,worst=5]",
+            "rust": 159478.67515422596,
+            "python": 159478.67515422724,
+            "abs_diff": 1.280568540096283e-09,
+            "rel_diff": 8.029716442388815e-15
+          },
+          {
+            "path": "cournot_single_node.total_consumer_surplus",
+            "rust": 1131861.6662506931,
+            "python": 1131861.6662506887,
+            "abs_diff": 4.423782229423523e-09,
+            "rel_diff": 3.908412451211797e-15
+          },
+          {
+            "path": "cournot_single_node.total_producer_surplus",
+            "rust": 439702.49062092346,
+            "python": 439702.4906209276,
+            "abs_diff": 4.132743924856186e-09,
+            "rel_diff": 9.398955004826366e-15
+          },
+          {
+            "path": "cournot_single_node.total_production_cost",
+            "rust": 558671.0704601373,
+            "python": 558671.0704601357,
+            "abs_diff": 1.6298145055770874e-09,
+            "rel_diff": 2.9173060710566788e-15
+          }
+        ],
+        "failed_rel_fields": [],
+        "failed_pvalue_tail_fields": []
+      },
+      "scale_csv": {
+        "dataset": "scale.csv (Rust vs R)",
+        "fields_compared": 175,
+        "tolerance": 1e-09,
+        "strict_abs_pass": false,
+        "unit_scale_abs_pass": true,
+        "strict_rel_pass": true,
+        "residuals_pass": true,
+        "pvalue_tail_pass": true,
+        "max_pvalue_true_rel_diff": 6.817933374792865e-13,
+        "worst_pvalue_field": "pivotal_full_capacity.diagnostics.welch_p_value",
+        "pass": true,
+        "max_abs_diff": 0.0006561279296875,
+        "worst_abs_field": "bbw_full_capacity.total_production_cost",
+        "max_rel_diff": 5.09427157026636e-13,
+        "worst_rel_field": "sfe_parity.ode_terminal_slopes[len=3,worst=2]",
+        "groups": {
+          "competitive_prices": {
+            "count": 5,
+            "max_abs_diff": 3.126388037344441e-13,
+            "worst_abs_field": "bbw_full_capacity.weighted_competitive_price",
+            "max_rel_diff": 6.512845009558028e-15,
+            "worst_rel_field": "bbw_full_capacity.weighted_competitive_price"
+          },
+          "bbw_rents": {
+            "count": 16,
+            "max_abs_diff": 0.0006561279296875,
+            "worst_abs_field": "bbw_full_capacity.total_production_cost",
+            "max_rel_diff": 6.035921697190878e-14,
+            "worst_rel_field": "bbw_efor_derated.total_deadweight_loss"
+          },
+          "rsi_psi_hhi": {
+            "count": 72,
+            "max_abs_diff": 9.094947017729282e-13,
+            "worst_abs_field": "network_3bus_parity.bilateral.output_hhi",
+            "max_rel_diff": 1.2353896138929753e-13,
+            "worst_rel_field": "pivotal_efor_derated.load_weighted_market_rsi"
+          },
+          "lerner_index": {
+            "count": 13,
+            "max_abs_diff": 4.829470157119431e-15,
+            "worst_abs_field": "sfe_parity.shock_400_weighted_lerner",
+            "max_rel_diff": 4.829470157119431e-15,
+            "worst_rel_field": "sfe_parity.shock_400_weighted_lerner"
+          },
+          "cournot_quantities_and_prices": {
+            "count": 43,
+            "max_abs_diff": 6.798654794692993e-08,
+            "worst_abs_field": "cournot_single_node.total_producer_surplus",
+            "max_rel_diff": 1.3547692485639081e-14,
+            "worst_rel_field": "cournot_single_node.total_producer_surplus"
+          },
+          "sfe_ode": {
+            "count": 6,
+            "max_abs_diff": 9.413270163349807e-11,
+            "worst_abs_field": "sfe_parity.shock_400_total_quantity_mw",
+            "max_rel_diff": 5.09427157026636e-13,
+            "worst_rel_field": "sfe_parity.ode_terminal_slopes[len=3,worst=2]"
+          }
+        },
+        "residuals": {
+          "rust_cournot_kkt": 4.902744876744691e-13,
+          "python_cournot_kkt": 6.892264536872972e-13,
+          "rust_bbw_full_decomp_resid": 0,
+          "rust_bbw_derated_decomp_resid": 0,
+          "rust_sfe_max_ode_linear_err": 1.0913936421275139e-11,
+          "python_sfe_max_ode_linear_err": 1.688249540165998e-11,
+          "rust_3bus_poolco_kkt": 1.4210854715202004e-14,
+          "python_3bus_poolco_kkt": 2.1316282072803006e-14,
+          "rust_3bus_dcopf_kkt": 1.4210854715202004e-14,
+          "python_3bus_dcopf_kkt": 5.684341886080802e-14,
+          "rust_3bus_bilateral_kkt": 1.4210854715202004e-14,
+          "python_3bus_bilateral_kkt": 1.2079226507921703e-13
+        },
+        "failed_abs_fields": [
+          {
+            "path": "bbw_efor_derated.inference.analytic_se_total_rent",
+            "rust": 2055683707.039672,
+            "python": 2055683707.0396733,
+            "abs_diff": 1.430511474609375e-06,
+            "rel_diff": 6.958811171731328e-16
+          },
+          {
+            "path": "bbw_efor_derated.inference.cluster_se_total_rent",
+            "rust": 2698811117.3591113,
+            "python": 2698811117.3591123,
+            "abs_diff": 9.5367431640625e-07,
+            "rel_diff": 3.5336830735285246e-16
+          },
+          {
+            "path": "bbw_efor_derated.inference.hac_se_total_rent",
+            "rust": 2672757124.468003,
+            "python": 2672757124.4680014,
+            "abs_diff": 1.430511474609375e-06,
+            "rel_diff": 5.352194037810716e-16
+          },
+          {
+            "path": "bbw_efor_derated.total_deadweight_loss",
+            "rust": 576699206.7678812,
+            "python": 576699206.7678463,
+            "abs_diff": 3.4809112548828125e-05,
+            "rel_diff": 6.035921697190878e-14
+          },
+          {
+            "path": "bbw_efor_derated.total_inframarginal_rent",
+            "rust": 17569291960.665558,
+            "python": 17569291960.66568,
+            "abs_diff": 0.0001220703125,
+            "rel_diff": 6.947935794640577e-15
+          },
+          {
+            "path": "bbw_efor_derated.total_observed_expenditure",
+            "rust": 128781469606.1739,
+            "python": 128781469606.17401,
+            "abs_diff": 0.0001068115234375,
+            "rel_diff": 8.294013398367002e-16
+          },
+          {
+            "path": "bbw_efor_derated.total_oligopoly_rent",
+            "rust": 11574440906.251812,
+            "python": 11574440906.251806,
+            "abs_diff": 5.7220458984375e-06,
+            "rel_diff": 4.943690969424537e-16
+          },
+          {
+            "path": "bbw_efor_derated.total_production_cost",
+            "rust": 88968826966.11871,
+            "python": 88968826966.11905,
+            "abs_diff": 0.000335693359375,
+            "rel_diff": 3.7731570800954605e-15
+          },
+          {
+            "path": "bbw_efor_derated.total_residual_energy_mwh",
+            "rust": 2087976381.88,
+            "python": 2087976381.8800046,
+            "abs_diff": 4.5299530029296875e-06,
+            "rel_diff": 2.1695422621835107e-15
+          },
+          {
+            "path": "bbw_efor_derated.total_scarcity_rent",
+            "rust": 10668909773.137815,
+            "python": 10668909773.137817,
+            "abs_diff": 1.9073486328125e-06,
+            "rel_diff": 1.7877633922960175e-16
+          },
+          {
+            "path": "bbw_full_capacity.inference.cluster_se_total_rent",
+            "rust": 612596332.5471091,
+            "python": 612596332.5471092,
+            "abs_diff": 1.1920928955078125e-07,
+            "rel_diff": 1.9459680578746191e-16
+          },
+          {
+            "path": "bbw_full_capacity.inference.mean_hourly_oligopoly_rent",
+            "rust": 3259300.4822227214,
+            "python": 3259300.4822227163,
+            "abs_diff": 5.122274160385132e-09,
+            "rel_diff": 1.571586967302855e-15
+          },
+          {
+            "path": "bbw_full_capacity.total_deadweight_loss",
+            "rust": 786692360.0547884,
+            "python": 786692360.0547669,
+            "abs_diff": 2.1457672119140625e-05,
+            "rel_diff": 2.7275810988741284e-14
+          },
+          {
+            "path": "bbw_full_capacity.total_inframarginal_rent",
+            "rust": 12132133912.39854,
+            "python": 12132133912.398472,
+            "abs_diff": 6.866455078125e-05,
+            "rel_diff": 5.6597257561654546e-15
+          },
+          {
+            "path": "bbw_full_capacity.total_observed_expenditure",
+            "rust": 128781469606.1739,
+            "python": 128781469606.17401,
+            "abs_diff": 0.0001068115234375,
+            "rel_diff": 8.294013398367002e-16
+          }
+        ],
+        "failed_rel_fields": [],
+        "failed_pvalue_tail_fields": []
+      }
+    }
+  },
+  "benchmarks": {
+    "parity_csv": {
+      "draws": 30,
+      "bootstrap_replications": 200,
+      "runs": 3,
+      "rust_threads": 16,
+      "rust_io_ms": 0.39203099999999996,
+      "rust_cold_ms": 2.701237,
+      "rust_median_ms": 1.754291,
+      "python_median_ms": 25.985221000155434,
+      "total_speedup_x": 14.812377764096967,
+      "component_speedup_x": {
+        "bbw": 13.605222517215964,
+        "pivotal": 12.665505610154574,
+        "cournot": 87.21590925530272,
+        "sfe": 58.12309112608872
+      },
+      "rust_median_component_ms": {
+        "bbw": 1.111302,
+        "pivotal": 0.602614,
+        "cournot": 0.029355,
+        "sfe": 0.01087
+      },
+      "python_median_component_ms": {
+        "bbw": 15.119510993827134,
+        "pivotal": 7.632410997757688,
+        "cournot": 2.5602230161894113,
+        "sfe": 0.6317980005405843
+      },
+      "rust_peak_rss_mb": 14.9921875,
+      "python_peak_rss_mb": 99.74609375
+    },
+    "scale_csv": {
+      "draws": 30,
+      "bootstrap_replications": 200,
+      "runs": 3,
+      "rust_threads": 16,
+      "rust_io_ms": 16.022846,
+      "rust_cold_ms": 725.69392,
+      "rust_median_ms": 709.609771,
+      "python_median_ms": 3611.622291005915,
+      "total_speedup_x": 5.089589290627052,
+      "component_speedup_x": {
+        "bbw": 4.890272403919104,
+        "pivotal": 4.783924852678967,
+        "cournot": 140.47810144023015,
+        "sfe": 41.572800525896824
+      },
+      "rust_median_component_ms": {
+        "bbw": 704.1957060000001,
+        "pivotal": 4.438766,
+        "cournot": 1.055868,
+        "sfe": 0.015529
+      },
+      "python_median_component_ms": {
+        "bbw": 3443.7088280101307,
+        "pivotal": 21.23472298262641,
+        "cournot": 148.32633201149292,
+        "sfe": 0.6455840193666518
+      },
+      "rust_peak_rss_mb": 18.4296875,
+      "python_peak_rss_mb": 114.06640625
+    }
+  }
+}

@@ -1,0 +1,15 @@
+[package]
+name = "powermkt-cli"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+authors.workspace = true
+repository.workspace = true
+description = "Zero-dependency CLI runner for powermkt-core wholesale electricity market power estimators."
+
+[[bin]]
+name = "powermkt"
+path = "src/main.rs"
+
+[dependencies]
+powermkt-core = { path = "../powermkt-core" }
