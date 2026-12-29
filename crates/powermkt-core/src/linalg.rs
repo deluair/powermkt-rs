@@ -2358,7 +2358,7 @@ pub fn regularized_incomplete_beta_inv(p: f64, a: f64, b: f64) -> Result<f64> {
     let b1 = b - 1.0;
     let f_tol = 1e-15 * p.min(1.0 - p).max(1e-300);
 
-    for _ in 0..64 {
+    for _ in 0..100 {
         let fx = regularized_incomplete_beta(x, a, b)? - p;
         if fx < 0.0 {
             lo = x;
@@ -2374,10 +2374,22 @@ pub fn regularized_incomplete_beta_inv(p: f64, a: f64, b: f64) -> Result<f64> {
             let u = fx / pdf;
             let dlog_pdf = a1 / x - b1 / (1.0 - x);
             let denom = 1.0 - 0.5 * u * dlog_pdf;
-            if denom.abs() > 1e-12 {
-                x - u / denom
+            let step = if denom > 0.25 && denom < 4.0 && u.abs() <= (hi - lo) {
+                Some(u / denom)
+            } else if u.abs() <= (hi - lo) {
+                Some(u)
             } else {
-                x - u
+                None
+            };
+            if let Some(s) = step {
+                if s.abs() <= 4.0 * f64::EPSILON * x.max(1.0 - x)
+                    && fx.abs() <= 1e-12 * p.max(1e-15)
+                {
+                    break;
+                }
+                x - s
+            } else {
+                0.5 * (lo + hi)
             }
         } else {
             0.5 * (lo + hi)

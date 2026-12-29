@@ -8,3 +8,7 @@ repository.workspace = true
 description = "Core pure-Rust library for wholesale electricity market power analysis (BBW, PSI/RSI, SFE, Cournot-Nash)."
 
 [dependencies]
+
+[[example]]
+name = "phd_replication"
+path = "../../examples/phd_replication.rs"
