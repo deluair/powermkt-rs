@@ -2,16 +2,17 @@
   "engine": "python_numpy_scipy",
   "python_version": "3.12.3",
   "numpy_version": "2.6.0",
-  "peak_rss_mb": 113.0625,
+  "peak_rss_mb": 113.7890625,
+  "scale_ms_median": 3872.855479014106,
   "parity_dataset": {
     "path": "/tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/data/parity.csv",
-    "io_ms": 1.3375559938140213,
+    "io_ms": 2.3311260156333447,
     "parity": {
       "engine": "python_numpy_scipy",
       "num_units": 50,
       "num_firms": 6,
       "num_hours": 168,
-      "elapsed_ms": 11.47766099893488,
+      "elapsed_ms": 21.781310002552345,
       "demand_calibration": {
         "cournot_intercept": 197.17539956992135,
         "cournot_slope": 0.008270563358549591,
@@ -613,22 +614,22 @@
       "num_units": 50,
       "num_firms": 6,
       "num_hours": 168,
-      "median_ms": 25.60528798494488,
-      "mean_ms": 25.638900658426184,
-      "min_ms": 25.57066301233135,
-      "max_ms": 25.740750978002325,
+      "median_ms": 45.503567991545424,
+      "mean_ms": 44.54146766026194,
+      "min_ms": 41.90232401015237,
+      "max_ms": 46.21851097908802,
       "runs_ms": [
-        25.740750978002325,
-        25.60528798494488,
-        25.57066301233135
+        46.21851097908802,
+        45.503567991545424,
+        41.90232401015237
       ],
       "median_component_ms": {
-        "bbw": 15.15387199469842,
-        "pivotal": 7.208132999949157,
-        "cournot": 2.6072159816976637,
-        "sfe": 0.6349250033963472
+        "bbw": 27.11221799836494,
+        "pivotal": 12.950233998708427,
+        "cournot": 4.512642975896597,
+        "sfe": 1.0445070220157504
       },
-      "peak_rss_mb": 99.41015625,
+      "peak_rss_mb": 99.484375,
       "key_estimates": {
         "weighted_observed_price": 78.87015982796854,
         "weighted_competitive_price": 99.30113902741593,
@@ -645,13 +646,13 @@
   },
   "scale_dataset": {
     "path": "/tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/data/scale.csv",
-    "io_ms": 46.933311998145655,
+    "io_ms": 59.55030702170916,
     "parity": {
       "engine": "python_numpy_scipy",
       "num_units": 1500,
       "num_firms": 324,
       "num_hours": 8760,
-      "elapsed_ms": 702.7240219758824,
+      "elapsed_ms": 777.0781499857549,
       "demand_calibration": {
         "cournot_intercept": 154.19411675794427,
         "cournot_slope": 0.00032611683323913876,
@@ -2371,22 +2372,22 @@
       "num_units": 1500,
       "num_firms": 324,
       "num_hours": 8760,
-      "median_ms": 3547.1370710001793,
-      "mean_ms": 3806.586006995834,
-      "min_ms": 3546.9562389771454,
-      "max_ms": 4325.664711010177,
+      "median_ms": 3872.855479014106,
+      "mean_ms": 4175.485629995819,
+      "min_ms": 3860.6715769856237,
+      "max_ms": 4792.929833987728,
       "runs_ms": [
-        4325.664711010177,
-        3547.1370710001793,
-        3546.9562389771454
+        4792.929833987728,
+        3860.6715769856237,
+        3872.855479014106
       ],
       "median_component_ms": {
-        "bbw": 3376.562378980452,
-        "pivotal": 21.26301301177591,
-        "cournot": 148.47562302020378,
-        "sfe": 0.6546020158566535
+        "bbw": 3695.1580469904,
+        "pivotal": 22.17101599671878,
+        "cournot": 155.8269360102713,
+        "sfe": 0.6962479965295643
       },
-      "peak_rss_mb": 113.0625,
+      "peak_rss_mb": 113.7890625,
       "key_estimates": {
         "weighted_observed_price": 61.6776467031777,
         "weighted_competitive_price": 56.57041182069036,

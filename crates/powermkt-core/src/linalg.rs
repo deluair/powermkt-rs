@@ -498,12 +498,29 @@ impl DenseMatrix {
         self.set(row, col, cur + delta)
     }
 
-    /// Return the transpose `A^T`.
+    /// Return the transpose `A^T` using 32x32 cache-blocked tiling for large matrices.
     pub fn transpose(&self) -> Self {
         let mut out = Self::zeros(self.ncols, self.nrows);
-        for r in 0..self.nrows {
-            for c in 0..self.ncols {
-                out.data[c * self.nrows + r] = self.data[r * self.ncols + c];
+        if self.nrows > 64 && self.ncols > 64 {
+            const TB: usize = 32;
+            for r0 in (0..self.nrows).step_by(TB) {
+                let r_end = (r0 + TB).min(self.nrows);
+                for c0 in (0..self.ncols).step_by(TB) {
+                    let c_end = (c0 + TB).min(self.ncols);
+                    for r in r0..r_end {
+                        let src_row = r * self.ncols;
+                        for c in c0..c_end {
+                            out.data[c * self.nrows + r] = self.data[src_row + c];
+                        }
+                    }
+                }
+            }
+        } else {
+            for r in 0..self.nrows {
+                let src_row = r * self.ncols;
+                for c in 0..self.ncols {
+                    out.data[c * self.nrows + r] = self.data[src_row + c];
+                }
             }
         }
         out
@@ -540,7 +557,55 @@ impl DenseMatrix {
         Ok(out)
     }
 
+    /// Compute the matrix-matrix product `C = A B` into a pre-allocated matrix `out`.
+    ///
+    /// Uses a cache-blocked 4x4 register-tiled micro-kernel when any dimension exceeds 64.
+    pub fn mat_mul_into(&self, rhs: &Self, out: &mut Self) -> Result<()> {
+        if self.ncols != rhs.nrows {
+            return Err(PowermktError::DimensionMismatch {
+                expected: self.ncols,
+                actual: rhs.nrows,
+                context: "DenseMatrix::mat_mul_into",
+            });
+        }
+        if out.nrows != self.nrows || out.ncols != rhs.ncols {
+            return Err(PowermktError::DimensionMismatch {
+                expected: self.nrows * rhs.ncols,
+                actual: out.data.len(),
+                context: "DenseMatrix::mat_mul_into out",
+            });
+        }
+        out.data.fill(0.0);
+        let m = self.nrows;
+        let k_dim = self.ncols;
+        let n = rhs.ncols;
+        if m == 0 || k_dim == 0 || n == 0 {
+            return Ok(());
+        }
+
+        if m > 64 || k_dim > 64 || n > 64 {
+            gemm_blocked_add(&self.data, &rhs.data, &mut out.data, m, k_dim, n, 1.0);
+        } else {
+            for i in 0..m {
+                let a_row = i * k_dim;
+                let c_row = i * n;
+                let out_row = &mut out.data[c_row..c_row + n];
+                for k in 0..k_dim {
+                    let aik = self.data[a_row + k];
+                    if aik == 0.0 {
+                        continue;
+                    }
+                    let b_row = k * n;
+                    axpy_unrolled_4(out_row, aik, &rhs.data[b_row..b_row + n]);
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// Compute the matrix-matrix product `C = A B`.
+    ///
+    /// Dispatches to a cache-blocked 4x4 register-tiled GEMM kernel when any dimension exceeds 64.
     pub fn mat_mul(&self, rhs: &Self) -> Result<Self> {
         if self.ncols != rhs.nrows {
             return Err(PowermktError::DimensionMismatch {
@@ -550,20 +615,7 @@ impl DenseMatrix {
             });
         }
         let mut out = Self::zeros(self.nrows, rhs.ncols);
-        let rhs_nc = rhs.ncols;
-        for i in 0..self.nrows {
-            let a_row = i * self.ncols;
-            let c_row = i * rhs_nc;
-            let out_row = &mut out.data[c_row..c_row + rhs_nc];
-            for k in 0..self.ncols {
-                let aik = self.data[a_row + k];
-                if aik == 0.0 {
-                    continue;
-                }
-                let b_row = k * rhs_nc;
-                axpy_unrolled_4(out_row, aik, &rhs.data[b_row..b_row + rhs_nc]);
-            }
-        }
+        self.mat_mul_into(rhs, &mut out)?;
         Ok(out)
     }
 
@@ -706,7 +758,279 @@ pub struct LuFactorization {
 }
 
 impl LuFactorization {
+    /// Factorize a square matrix `A` from a raw row-major slice into pre-allocated scratch buffers
+    /// (`lu_out`, `piv_out`, `row_scale_buf`), eliminating inner-loop heap allocations.
+    pub(crate) fn factorize_into_bufs(
+        n: usize,
+        src: &[f64],
+        lu_out: &mut Vec<f64>,
+        piv_out: &mut Vec<usize>,
+        row_scale_buf: &mut Vec<f64>,
+    ) -> Result<f64> {
+        if n == 0 {
+            return Err(PowermktError::EmptyInput {
+                context: "LuFactorization::factorize",
+            });
+        }
+        if src.len() != n * n {
+            return Err(PowermktError::DimensionMismatch {
+                expected: n * n,
+                actual: src.len(),
+                context: "LuFactorization::factorize square matrix",
+            });
+        }
+        lu_out.resize(n * n, 0.0);
+        lu_out.copy_from_slice(src);
+        piv_out.clear();
+        piv_out.extend(0..n);
+        row_scale_buf.resize(n, 0.0);
+
+        for (r, scale_slot) in row_scale_buf.iter_mut().enumerate().take(n) {
+            let mut max_abs = 0.0_f64;
+            let row_off = r * n;
+            for c in 0..n {
+                let v = lu_out[row_off + c].abs();
+                if v > max_abs {
+                    max_abs = v;
+                }
+            }
+            if max_abs == 0.0 {
+                return Err(PowermktError::SingularMatrix {
+                    context: "LuFactorization::factorize",
+                    pivot_row: r,
+                    pivot_abs: 0.0,
+                });
+            }
+            *scale_slot = 1.0 / max_abs;
+        }
+
+        let lu = lu_out.as_mut_slice();
+        let piv = piv_out.as_mut_slice();
+        let row_scale = row_scale_buf.as_mut_slice();
+        let mut sign = 1.0;
+
+        if n > 64 {
+            const NB: usize = 64;
+            let mut u_pack = [0.0_f64; 32 * 64];
+            let mut k0 = 0usize;
+            while k0 < n {
+                let k1 = (k0 + NB).min(n);
+                for k in k0..k1 {
+                    let mut best_row = k;
+                    let mut best_score = 0.0_f64;
+                    for r in k..n {
+                        let score = lu[r * n + k].abs() * row_scale[r];
+                        if score > best_score {
+                            best_score = score;
+                            best_row = r;
+                        }
+                    }
+                    let pivot_abs = lu[best_row * n + k].abs();
+                    if best_score <= 1e-14 || pivot_abs == 0.0 || !pivot_abs.is_finite() {
+                        return Err(PowermktError::SingularMatrix {
+                            context: "LuFactorization::factorize",
+                            pivot_row: k,
+                            pivot_abs,
+                        });
+                    }
+                    if best_row != k {
+                        let (lo_part, hi_part) = lu.split_at_mut(best_row * n);
+                        lo_part[k * n..(k + 1) * n].swap_with_slice(&mut hi_part[..n]);
+                        piv.swap(k, best_row);
+                        row_scale.swap(k, best_row);
+                        sign = -sign;
+                    }
+                    let pivot = lu[k * n + k];
+                    let (top_rows, tail_rows) = lu.split_at_mut((k + 1) * n);
+                    let k_tail = &top_rows[k * n + (k + 1)..k * n + k1];
+                    for r_idx in 0..(n - (k + 1)) {
+                        let r_slice = &mut tail_rows[r_idx * n..(r_idx + 1) * n];
+                        let mult = r_slice[k] / pivot;
+                        r_slice[k] = mult;
+                        axpy_unrolled_4(&mut r_slice[(k + 1)..k1], -mult, k_tail);
+                    }
+                }
+
+                if k1 < n {
+                    for i in (k0 + 1)..k1 {
+                        let (prev_rows, cur_and_rest) = lu.split_at_mut(i * n);
+                        let (l_part, u_rest) = cur_and_rest.split_at_mut(k1);
+                        let u_i = &mut u_rest[..n - k1];
+                        for p in k0..i {
+                            let mult = l_part[p];
+                            if mult != 0.0 {
+                                axpy_unrolled_4(u_i, -mult, &prev_rows[p * n + k1..p * n + n]);
+                            }
+                        }
+                    }
+
+                    let (top_lu, bot_lu) = lu.split_at_mut(k1 * n);
+                    let m_rem = n - k1;
+                    let mut p0 = k0;
+                    while p0 < k1 {
+                        let pb = (k1 - p0).min(32);
+                        let mut j0 = k1;
+                        while j0 < n {
+                            let nb = (n - j0).min(64);
+                            for p in 0..pb {
+                                let src_row = &top_lu[(p0 + p) * n + j0..(p0 + p) * n + j0 + nb];
+                                u_pack[p * 64..p * 64 + nb].copy_from_slice(src_row);
+                            }
+                            let nb4 = nb & !3;
+                            let mut r = 0usize;
+                            while r + 4 <= m_rem {
+                                let r0 = r * n;
+                                let r1 = (r + 1) * n;
+                                let r2 = (r + 2) * n;
+                                let r3 = (r + 3) * n;
+                                let mut c = 0usize;
+                                while c < nb4 {
+                                    let mut a0 = [0.0_f64; 4];
+                                    let mut a1 = [0.0_f64; 4];
+                                    let mut a2 = [0.0_f64; 4];
+                                    let mut a3 = [0.0_f64; 4];
+                                    for p in 0..pb {
+                                        let l0 = bot_lu[r0 + p0 + p];
+                                        let l1 = bot_lu[r1 + p0 + p];
+                                        let l2 = bot_lu[r2 + p0 + p];
+                                        let l3 = bot_lu[r3 + p0 + p];
+                                        let bp = p * 64 + c;
+                                        let b0 = u_pack[bp];
+                                        let b1 = u_pack[bp + 1];
+                                        let b2 = u_pack[bp + 2];
+                                        let b3 = u_pack[bp + 3];
+                                        a0[0] += l0 * b0;
+                                        a0[1] += l0 * b1;
+                                        a0[2] += l0 * b2;
+                                        a0[3] += l0 * b3;
+                                        a1[0] += l1 * b0;
+                                        a1[1] += l1 * b1;
+                                        a1[2] += l1 * b2;
+                                        a1[3] += l1 * b3;
+                                        a2[0] += l2 * b0;
+                                        a2[1] += l2 * b1;
+                                        a2[2] += l2 * b2;
+                                        a2[3] += l2 * b3;
+                                        a3[0] += l3 * b0;
+                                        a3[1] += l3 * b1;
+                                        a3[2] += l3 * b2;
+                                        a3[3] += l3 * b3;
+                                    }
+                                    let cj = j0 + c;
+                                    for lane in 0..4 {
+                                        bot_lu[r0 + cj + lane] -= a0[lane];
+                                        bot_lu[r1 + cj + lane] -= a1[lane];
+                                        bot_lu[r2 + cj + lane] -= a2[lane];
+                                        bot_lu[r3 + cj + lane] -= a3[lane];
+                                    }
+                                    c += 4;
+                                }
+                                if nb4 < nb {
+                                    for p in 0..pb {
+                                        let l0 = bot_lu[r0 + p0 + p];
+                                        let l1 = bot_lu[r1 + p0 + p];
+                                        let l2 = bot_lu[r2 + p0 + p];
+                                        let l3 = bot_lu[r3 + p0 + p];
+                                        let bp = p * 64;
+                                        for cc in nb4..nb {
+                                            let bv = u_pack[bp + cc];
+                                            bot_lu[r0 + j0 + cc] -= l0 * bv;
+                                            bot_lu[r1 + j0 + cc] -= l1 * bv;
+                                            bot_lu[r2 + j0 + cc] -= l2 * bv;
+                                            bot_lu[r3 + j0 + cc] -= l3 * bv;
+                                        }
+                                    }
+                                }
+                                r += 4;
+                            }
+                            while r < m_rem {
+                                let ro = r * n;
+                                for p in 0..pb {
+                                    let lv = bot_lu[ro + p0 + p];
+                                    if lv != 0.0 {
+                                        axpy_unrolled_4(
+                                            &mut bot_lu[ro + j0..ro + j0 + nb],
+                                            -lv,
+                                            &u_pack[p * 64..p * 64 + nb],
+                                        );
+                                    }
+                                }
+                                r += 1;
+                            }
+                            j0 += 64;
+                        }
+                        p0 += 32;
+                    }
+                }
+                k0 = k1;
+            }
+        } else {
+            for k in 0..n {
+                let mut best_row = k;
+                let mut best_score = 0.0_f64;
+                for r in k..n {
+                    let score = lu[r * n + k].abs() * row_scale[r];
+                    if score > best_score {
+                        best_score = score;
+                        best_row = r;
+                    }
+                }
+                let pivot_abs = lu[best_row * n + k].abs();
+                if best_score <= 1e-14 || pivot_abs == 0.0 || !pivot_abs.is_finite() {
+                    return Err(PowermktError::SingularMatrix {
+                        context: "LuFactorization::factorize",
+                        pivot_row: k,
+                        pivot_abs,
+                    });
+                }
+                if best_row != k {
+                    let (lo_part, hi_part) = lu.split_at_mut(best_row * n);
+                    lo_part[k * n..(k + 1) * n].swap_with_slice(&mut hi_part[..n]);
+                    piv.swap(k, best_row);
+                    row_scale.swap(k, best_row);
+                    sign = -sign;
+                }
+                let pivot = lu[k * n + k];
+                let (top_rows, tail_rows) = lu.split_at_mut((k + 1) * n);
+                let k_tail = &top_rows[k * n + (k + 1)..k * n + n];
+                for r_idx in 0..(n - (k + 1)) {
+                    let r_slice = &mut tail_rows[r_idx * n..(r_idx + 1) * n];
+                    let mult = r_slice[k] / pivot;
+                    r_slice[k] = mult;
+                    axpy_unrolled_4(&mut r_slice[(k + 1)..n], -mult, k_tail);
+                }
+            }
+        }
+
+        Ok(sign)
+    }
+
+    /// Solve `A x = rhs` from pre-factorized `(lu, piv)` slices into pre-allocated `y_buf` and `x_out`.
+    pub(crate) fn solve_raw_into(
+        n: usize,
+        lu: &[f64],
+        piv: &[usize],
+        rhs: &[f64],
+        y_buf: &mut [f64],
+        x_out: &mut [f64],
+    ) {
+        for i in 0..n {
+            y_buf[i] = rhs[piv[i]] - dot_unrolled_4(&lu[i * n..i * n + i], &y_buf[..i]);
+        }
+        for i in (0..n).rev() {
+            let tail_dot = if i + 1 < n {
+                dot_unrolled_4(&lu[i * n + (i + 1)..i * n + n], &x_out[(i + 1)..n])
+            } else {
+                0.0
+            };
+            x_out[i] = (y_buf[i] - tail_dot) / lu[i * n + i];
+        }
+    }
+
     /// Factorize a square matrix `A` via Gaussian elimination with scaled partial pivoting.
+    ///
+    /// Uses blocked right-looking LU (`NB = 64`) with 4x4 register-tiled Schur complement
+    /// updates when `n > 64`.
     pub fn factorize(a: &DenseMatrix) -> Result<Self> {
         if a.nrows == 0 || a.ncols == 0 {
             return Err(PowermktError::EmptyInput {
@@ -721,66 +1045,10 @@ impl LuFactorization {
             });
         }
         let n = a.nrows;
-        let mut lu = a.data.clone();
-        let mut piv: Vec<usize> = (0..n).collect();
-        let mut row_scale = vec![0.0_f64; n];
-        for r in 0..n {
-            let mut max_abs = 0.0_f64;
-            for c in 0..n {
-                let v = lu[r * n + c].abs();
-                if v > max_abs {
-                    max_abs = v;
-                }
-            }
-            if max_abs == 0.0 {
-                return Err(PowermktError::SingularMatrix {
-                    context: "LuFactorization::factorize",
-                    pivot_row: r,
-                    pivot_abs: 0.0,
-                });
-            }
-            row_scale[r] = 1.0 / max_abs;
-        }
-
-        let mut sign = 1.0;
-
-        for k in 0..n {
-            let mut best_row = k;
-            let mut best_score = 0.0_f64;
-            for r in k..n {
-                let score = lu[r * n + k].abs() * row_scale[r];
-                if score > best_score {
-                    best_score = score;
-                    best_row = r;
-                }
-            }
-            let pivot_abs = lu[best_row * n + k].abs();
-            if best_score <= 1e-14 || pivot_abs == 0.0 || !pivot_abs.is_finite() {
-                return Err(PowermktError::SingularMatrix {
-                    context: "LuFactorization::factorize",
-                    pivot_row: k,
-                    pivot_abs,
-                });
-            }
-            if best_row != k {
-                for c in 0..n {
-                    lu.swap(k * n + c, best_row * n + c);
-                }
-                piv.swap(k, best_row);
-                row_scale.swap(k, best_row);
-                sign = -sign;
-            }
-            let pivot = lu[k * n + k];
-            let (top_rows, tail_rows) = lu.split_at_mut((k + 1) * n);
-            let k_tail = &top_rows[k * n + (k + 1)..k * n + n];
-            for r_idx in 0..(n - (k + 1)) {
-                let r_slice = &mut tail_rows[r_idx * n..(r_idx + 1) * n];
-                let mult = r_slice[k] / pivot;
-                r_slice[k] = mult;
-                axpy_unrolled_4(&mut r_slice[(k + 1)..n], -mult, k_tail);
-            }
-        }
-
+        let mut lu = Vec::with_capacity(n * n);
+        let mut piv = Vec::with_capacity(n);
+        let mut row_scale = Vec::with_capacity(n);
+        let sign = Self::factorize_into_bufs(n, &a.data, &mut lu, &mut piv, &mut row_scale)?;
         Ok(Self { n, lu, piv, sign })
     }
 
@@ -860,6 +1128,9 @@ pub struct CholeskyFactorization {
 
 impl CholeskyFactorization {
     /// Factorize a symmetric positive definite matrix `A`.
+    ///
+    /// Uses blocked right-looking Cholesky (`NB = 64`) with a 4x4 register-tiled SYRK
+    /// kernel whenever `n > 64`.
     pub fn factorize(a: &DenseMatrix) -> Result<Self> {
         if a.nrows == 0 || a.ncols == 0 {
             return Err(PowermktError::EmptyInput {
@@ -875,22 +1146,167 @@ impl CholeskyFactorization {
         }
         let n = a.nrows;
         let mut lower = vec![0.0; n * n];
-        for i in 0..n {
-            let row_diag_tol = 1e-14 * a.data[i * n + i].abs();
-            for j in 0..=i {
-                let sum = a.data[i * n + j]
-                    - dot_unrolled_4(&lower[i * n..i * n + j], &lower[j * n..j * n + j]);
-                if i == j {
-                    if sum <= row_diag_tol || sum <= 0.0 || !sum.is_finite() {
-                        return Err(PowermktError::SingularMatrix {
-                            context: "CholeskyFactorization::factorize (not SPD)",
-                            pivot_row: i,
-                            pivot_abs: sum,
-                        });
+
+        if n > 64 {
+            // Copy lower triangle of A into `lower`.
+            for i in 0..n {
+                lower[i * n..i * n + i + 1].copy_from_slice(&a.data[i * n..i * n + i + 1]);
+            }
+
+            const NB: usize = 64;
+            let mut j0 = 0usize;
+            while j0 < n {
+                let j1 = (j0 + NB).min(n);
+                let jb = j1 - j0;
+
+                // 1. Unblocked Cholesky on diagonal block L_11 (rows j0..j1, cols j0..j1).
+                for i in j0..j1 {
+                    let row_diag_tol = 1e-14 * a.data[i * n + i].abs();
+                    let i_off = i * n;
+                    for j in j0..=i {
+                        let sum = lower[i_off + j]
+                            - dot_unrolled_4(
+                                &lower[i_off + j0..i_off + j],
+                                &lower[j * n + j0..j * n + j],
+                            );
+                        if i == j {
+                            if sum <= row_diag_tol || sum <= 0.0 || !sum.is_finite() {
+                                return Err(PowermktError::SingularMatrix {
+                                    context: "CholeskyFactorization::factorize (not SPD)",
+                                    pivot_row: i,
+                                    pivot_abs: sum,
+                                });
+                            }
+                            lower[i_off + j] = sum.sqrt();
+                        } else {
+                            lower[i_off + j] = sum / lower[j * n + j];
+                        }
                     }
-                    lower[i * n + j] = sum.sqrt();
-                } else {
-                    lower[i * n + j] = sum / lower[j * n + j];
+                }
+
+                if j1 < n {
+                    // 2. Triangular solve L_21 * L_11^T = A_21 (rows j1..n, cols j0..j1).
+                    for i in j1..n {
+                        let i_off = i * n;
+                        for j in j0..j1 {
+                            let sum = lower[i_off + j]
+                                - dot_unrolled_4(
+                                    &lower[i_off + j0..i_off + j],
+                                    &lower[j * n + j0..j * n + j],
+                                );
+                            lower[i_off + j] = sum / lower[j * n + j];
+                        }
+                    }
+
+                    // 3. Blocked symmetric rank-jb update: A_22 -= L_21 * L_21^T (lower triangle).
+                    let mut i0 = j1;
+                    while i0 < n {
+                        let i_end = (i0 + NB).min(n);
+                        let mut k0 = j1;
+                        while k0 < i_end {
+                            let k_end = (k0 + NB).min(i_end);
+                            let mut i = i0.max(k0);
+                            while i + 4 <= i_end {
+                                let ri0 = i * n + j0;
+                                let ri1 = (i + 1) * n + j0;
+                                let ri2 = (i + 2) * n + j0;
+                                let ri3 = (i + 3) * n + j0;
+                                let k_lim = k_end.min(i);
+                                let mut k = k0;
+                                while k + 4 <= k_lim {
+                                    let rk0 = k * n + j0;
+                                    let rk1 = (k + 1) * n + j0;
+                                    let rk2 = (k + 2) * n + j0;
+                                    let rk3 = (k + 3) * n + j0;
+                                    let mut s0 = [0.0_f64; 4];
+                                    let mut s1 = [0.0_f64; 4];
+                                    let mut s2 = [0.0_f64; 4];
+                                    let mut s3 = [0.0_f64; 4];
+                                    for p in 0..jb {
+                                        let li0 = lower[ri0 + p];
+                                        let li1 = lower[ri1 + p];
+                                        let li2 = lower[ri2 + p];
+                                        let li3 = lower[ri3 + p];
+                                        let lk0 = lower[rk0 + p];
+                                        let lk1 = lower[rk1 + p];
+                                        let lk2 = lower[rk2 + p];
+                                        let lk3 = lower[rk3 + p];
+                                        s0[0] += li0 * lk0;
+                                        s0[1] += li0 * lk1;
+                                        s0[2] += li0 * lk2;
+                                        s0[3] += li0 * lk3;
+                                        s1[0] += li1 * lk0;
+                                        s1[1] += li1 * lk1;
+                                        s1[2] += li1 * lk2;
+                                        s1[3] += li1 * lk3;
+                                        s2[0] += li2 * lk0;
+                                        s2[1] += li2 * lk1;
+                                        s2[2] += li2 * lk2;
+                                        s2[3] += li2 * lk3;
+                                        s3[0] += li3 * lk0;
+                                        s3[1] += li3 * lk1;
+                                        s3[2] += li3 * lk2;
+                                        s3[3] += li3 * lk3;
+                                    }
+                                    for lane in 0..4 {
+                                        lower[i * n + k + lane] -= s0[lane];
+                                        lower[(i + 1) * n + k + lane] -= s1[lane];
+                                        lower[(i + 2) * n + k + lane] -= s2[lane];
+                                        lower[(i + 3) * n + k + lane] -= s3[lane];
+                                    }
+                                    k += 4;
+                                }
+                                // Handle remaining columns up to diagonal for the 4 rows i..i+4.
+                                for r in i..(i + 4) {
+                                    let r_off = r * n;
+                                    let r_k_end = k_end.min(r + 1);
+                                    for kk in k..r_k_end {
+                                        let dot = dot_unrolled_4(
+                                            &lower[r_off + j0..r_off + j1],
+                                            &lower[kk * n + j0..kk * n + j1],
+                                        );
+                                        lower[r_off + kk] -= dot;
+                                    }
+                                }
+                                i += 4;
+                            }
+                            while i < i_end {
+                                let r_off = i * n;
+                                let r_k_end = k_end.min(i + 1);
+                                for kk in k0..r_k_end {
+                                    let dot = dot_unrolled_4(
+                                        &lower[r_off + j0..r_off + j1],
+                                        &lower[kk * n + j0..kk * n + j1],
+                                    );
+                                    lower[r_off + kk] -= dot;
+                                }
+                                i += 1;
+                            }
+                            k0 = k_end;
+                        }
+                        i0 = i_end;
+                    }
+                }
+                j0 = j1;
+            }
+        } else {
+            for i in 0..n {
+                let row_diag_tol = 1e-14 * a.data[i * n + i].abs();
+                for j in 0..=i {
+                    let sum = a.data[i * n + j]
+                        - dot_unrolled_4(&lower[i * n..i * n + j], &lower[j * n..j * n + j]);
+                    if i == j {
+                        if sum <= row_diag_tol || sum <= 0.0 || !sum.is_finite() {
+                            return Err(PowermktError::SingularMatrix {
+                                context: "CholeskyFactorization::factorize (not SPD)",
+                                pivot_row: i,
+                                pivot_abs: sum,
+                            });
+                        }
+                        lower[i * n + j] = sum.sqrt();
+                    } else {
+                        lower[i * n + j] = sum / lower[j * n + j];
+                    }
                 }
             }
         }
@@ -898,6 +1314,8 @@ impl CholeskyFactorization {
     }
 
     /// Solve `A x = rhs` given `A = L L^T` into pre-allocated buffers `y_buf` and `x_out`.
+    ///
+    /// Uses contiguous row-oriented AXPY back-substitution on `L^T` to eliminate strided reads.
     pub fn solve_into(&self, rhs: &[f64], y_buf: &mut [f64], x_out: &mut [f64]) -> Result<()> {
         let n = self.n;
         if rhs.len() != n || y_buf.len() != n || x_out.len() != n {
@@ -911,12 +1329,13 @@ impl CholeskyFactorization {
             let sum = rhs[i] - dot_unrolled_4(&self.lower[i * n..i * n + i], &y_buf[..i]);
             y_buf[i] = sum / self.lower[i * n + i];
         }
-        for i in (0..n).rev() {
-            let mut sum = y_buf[i];
-            for j in (i + 1)..n {
-                sum -= self.lower[j * n + i] * x_out[j];
+        x_out.copy_from_slice(y_buf);
+        for j in (0..n).rev() {
+            let xj = x_out[j] / self.lower[j * n + j];
+            x_out[j] = xj;
+            if j > 0 {
+                axpy_unrolled_4(&mut x_out[..j], -xj, &self.lower[j * n..j * n + j]);
             }
-            x_out[i] = sum / self.lower[i * n + i];
         }
         Ok(())
     }
@@ -982,7 +1401,8 @@ pub struct QrFactorization {
 
 impl QrFactorization {
     /// Compute compact Householder QR factorization of `A` (`m >= n`) in `O(m * n^2)` time
-    /// and `O(m * n)` memory using 4x-unrolled contiguous column operations.
+    /// and `O(m * n)` memory using 4x-unrolled contiguous column operations and blocked
+    /// compact WY panel updates (`NB = 64`) when `n > 64`.
     pub fn factorize(a: &DenseMatrix) -> Result<Self> {
         if a.nrows == 0 || a.ncols == 0 {
             return Err(PowermktError::EmptyInput {
@@ -1002,47 +1422,198 @@ impl QrFactorization {
         // Transpose A into flat column-major storage `cols` (`n * m`) so every Householder
         // reduction and column update operates on contiguous slices via 4x-unrolled SIMD kernels.
         let mut cols = vec![0.0_f64; n * m];
-        for i in 0..m {
-            let row_off = i * n;
-            for j in 0..n {
-                cols[j * m + i] = a.data[row_off + j];
+        if m > 64 && n > 64 {
+            const TB: usize = 32;
+            for i0 in (0..m).step_by(TB) {
+                let i_end = (i0 + TB).min(m);
+                for j0 in (0..n).step_by(TB) {
+                    let j_end = (j0 + TB).min(n);
+                    for i in i0..i_end {
+                        let row_off = i * n;
+                        for j in j0..j_end {
+                            cols[j * m + i] = a.data[row_off + j];
+                        }
+                    }
+                }
+            }
+        } else {
+            for i in 0..m {
+                let row_off = i * n;
+                for j in 0..n {
+                    cols[j * m + i] = a.data[row_off + j];
+                }
             }
         }
 
         let mut householder_v = vec![0.0_f64; n * m];
         let mut householder_beta = vec![0.0_f64; n];
 
-        for k in 0..n {
-            let col_k_off = k * m;
-            let norm_sq = sum_sq_unrolled_4(&cols[col_k_off + k..col_k_off + m]);
-            let norm = norm_sq.sqrt();
-            if norm == 0.0 {
-                continue;
+        if n > 64 {
+            // Blocked Compact WY Householder QR (Schreiber & Van Loan 1989; NB = 64).
+            const NB: usize = 64;
+            let mut scratch = QrBlockScratch::new(NB);
+            let mut k0 = 0usize;
+            while k0 < n {
+                let k1 = (k0 + NB).min(n);
+                let kb = k1 - k0;
+
+                // 1. Unblocked Householder reduction on the kb-column panel k0..k1.
+                for k in k0..k1 {
+                    let col_k_off = k * m;
+                    let norm_sq = sum_sq_unrolled_4(&cols[col_k_off + k..col_k_off + m]);
+                    let norm = norm_sq.sqrt();
+                    if norm == 0.0 {
+                        continue;
+                    }
+                    let x0 = cols[col_k_off + k];
+                    let alpha = if x0 >= 0.0 { -norm } else { norm };
+
+                    let v_col = &mut householder_v[col_k_off + k..col_k_off + m];
+                    v_col.copy_from_slice(&cols[col_k_off + k..col_k_off + m]);
+                    v_col[0] = x0 - alpha;
+
+                    let v_norm_sq = sum_sq_unrolled_4(v_col);
+                    if v_norm_sq == 0.0 {
+                        continue;
+                    }
+                    let beta = 2.0 / v_norm_sq;
+                    householder_beta[k] = beta;
+
+                    cols[col_k_off + k] = alpha;
+                    cols[col_k_off + k + 1..col_k_off + m].fill(0.0);
+
+                    let v_slice = &householder_v[col_k_off + k..col_k_off + m];
+                    for j in (k + 1)..k1 {
+                        let col_j = &mut cols[j * m + k..j * m + m];
+                        let dot = dot_unrolled_4(v_slice, col_j);
+                        axpy_unrolled_4(col_j, -beta * dot, v_slice);
+                    }
+                }
+
+                if k1 < n {
+                    // 2. Assemble upper-triangular kb x kb block reflector factor T (DLARFT).
+                    scratch.t_mat[..kb * kb].fill(0.0);
+                    for r in 0..kb {
+                        let k = k0 + r;
+                        let beta_r = householder_beta[k];
+                        scratch.t_mat[r * kb + r] = beta_r;
+                        if beta_r == 0.0 || r == 0 {
+                            continue;
+                        }
+                        let vr = &householder_v[k * m + k..k * m + m];
+                        for p in 0..r {
+                            let vp = &householder_v[(k0 + p) * m + k..(k0 + p) * m + m];
+                            scratch.tmp_vec[p] = -beta_r * dot_unrolled_4(vp, vr);
+                        }
+                        // T[0..r, r] = T[0..r, 0..r] * tmp_vec[0..r]
+                        for i in 0..r {
+                            let mut sum = 0.0_f64;
+                            let t_row = i * kb;
+                            for p in i..r {
+                                sum += scratch.t_mat[t_row + p] * scratch.tmp_vec[p];
+                            }
+                            scratch.t_mat[t_row + r] = sum;
+                        }
+                    }
+
+                    // 3. Apply Q_panel^T = I - V * T^T * V^T to trailing column blocks (DLARFB).
+                    let mut j0 = k1;
+                    while j0 < n {
+                        let jb = (n - j0).min(NB);
+
+                        // 3a. W = V^T * C_block (kb x jb)
+                        for r in 0..kb {
+                            let kr = k0 + r;
+                            let vr = &householder_v[kr * m + kr..kr * m + m];
+                            let w_row = &mut scratch.w_mat[r * jb..(r + 1) * jb];
+                            for (jj, slot) in w_row.iter_mut().enumerate() {
+                                let cj = &cols[(j0 + jj) * m + kr..(j0 + jj) * m + m];
+                                *slot = dot_unrolled_4(vr, cj);
+                            }
+                        }
+
+                        // 3b. Z = T^T * W (kb x jb, where T^T is lower triangular)
+                        scratch.z_mat[..kb * jb].fill(0.0);
+                        for r in 0..kb {
+                            let z_row = &mut scratch.z_mat[r * jb..(r + 1) * jb];
+                            for p in 0..=r {
+                                let tp_r = scratch.t_mat[p * kb + r];
+                                if tp_r != 0.0 {
+                                    axpy_unrolled_4(
+                                        z_row,
+                                        tp_r,
+                                        &scratch.w_mat[p * jb..(p + 1) * jb],
+                                    );
+                                }
+                            }
+                        }
+
+                        // 3c. C_block -= V * Z in cache-friendly row strips (row_strip = 256)
+                        const ROW_STRIP: usize = 256;
+                        let mut i0 = k0;
+                        while i0 < m {
+                            let i_end = (i0 + ROW_STRIP).min(m);
+                            for jj in 0..jb {
+                                let col_base = (j0 + jj) * m;
+                                for r in 0..kb {
+                                    let z_rj = scratch.z_mat[r * jb + jj];
+                                    if z_rj == 0.0 {
+                                        continue;
+                                    }
+                                    let kr = k0 + r;
+                                    if kr >= i_end {
+                                        break;
+                                    }
+                                    let r_start = i0.max(kr);
+                                    let v_base = kr * m;
+                                    axpy_unrolled_4(
+                                        &mut cols[col_base + r_start..col_base + i_end],
+                                        -z_rj,
+                                        &householder_v[v_base + r_start..v_base + i_end],
+                                    );
+                                }
+                            }
+                            i0 = i_end;
+                        }
+
+                        j0 += jb;
+                    }
+                }
+                k0 = k1;
             }
-            let x0 = cols[col_k_off + k];
-            let alpha = if x0 >= 0.0 { -norm } else { norm };
+        } else {
+            for k in 0..n {
+                let col_k_off = k * m;
+                let norm_sq = sum_sq_unrolled_4(&cols[col_k_off + k..col_k_off + m]);
+                let norm = norm_sq.sqrt();
+                if norm == 0.0 {
+                    continue;
+                }
+                let x0 = cols[col_k_off + k];
+                let alpha = if x0 >= 0.0 { -norm } else { norm };
 
-            let v_col = &mut householder_v[col_k_off + k..col_k_off + m];
-            v_col.copy_from_slice(&cols[col_k_off + k..col_k_off + m]);
-            v_col[0] = x0 - alpha;
+                let v_col = &mut householder_v[col_k_off + k..col_k_off + m];
+                v_col.copy_from_slice(&cols[col_k_off + k..col_k_off + m]);
+                v_col[0] = x0 - alpha;
 
-            let v_norm_sq = sum_sq_unrolled_4(v_col);
-            if v_norm_sq == 0.0 {
-                continue;
-            }
-            let beta = 2.0 / v_norm_sq;
-            householder_beta[k] = beta;
+                let v_norm_sq = sum_sq_unrolled_4(v_col);
+                if v_norm_sq == 0.0 {
+                    continue;
+                }
+                let beta = 2.0 / v_norm_sq;
+                householder_beta[k] = beta;
 
-            // Update column k directly: diagonal becomes alpha, subdiagonal zeroed.
-            cols[col_k_off + k] = alpha;
-            cols[col_k_off + k + 1..col_k_off + m].fill(0.0);
+                // Update column k directly: diagonal becomes alpha, subdiagonal zeroed.
+                cols[col_k_off + k] = alpha;
+                cols[col_k_off + k + 1..col_k_off + m].fill(0.0);
 
-            // Apply reflector H_k = I - beta * v * v^T from the left to trailing columns j in (k+1)..n.
-            let v_slice = &householder_v[col_k_off + k..col_k_off + m];
-            for j in (k + 1)..n {
-                let col_j = &mut cols[j * m + k..j * m + m];
-                let dot = dot_unrolled_4(v_slice, col_j);
-                axpy_unrolled_4(col_j, -beta * dot, v_slice);
+                // Apply reflector H_k = I - beta * v * v^T from the left to trailing columns j in (k+1)..n.
+                let v_slice = &householder_v[col_k_off + k..col_k_off + m];
+                for j in (k + 1)..n {
+                    let col_j = &mut cols[j * m + k..j * m + m];
+                    let dot = dot_unrolled_4(v_slice, col_j);
+                    axpy_unrolled_4(col_j, -beta * dot, v_slice);
+                }
             }
         }
 
@@ -1111,6 +1682,151 @@ impl QrFactorization {
             x[i] = (qtb[i] - tail_dot) / diag;
         }
         Ok(x)
+    }
+}
+
+/// Reusable scratch buffers for blocked compact WY QR panel factorizations.
+struct QrBlockScratch {
+    t_mat: Vec<f64>,
+    w_mat: Vec<f64>,
+    z_mat: Vec<f64>,
+    tmp_vec: Vec<f64>,
+}
+
+impl QrBlockScratch {
+    fn new(nb: usize) -> Self {
+        Self {
+            t_mat: vec![0.0_f64; nb * nb],
+            w_mat: vec![0.0_f64; nb * nb],
+            z_mat: vec![0.0_f64; nb * nb],
+            tmp_vec: vec![0.0_f64; nb],
+        }
+    }
+}
+
+/// Cache-blocked 4x4 register-tiled GEMM kernel: `C += alpha * A * B` (row-major `m x k` by `k x n`).
+///
+/// Packs `B` tiles (`32 x 64`, 16 KiB) onto the stack so every inner micro-kernel stays L1-resident
+/// with zero heap allocations and zero `unsafe` code.
+fn gemm_blocked_add(
+    a: &[f64],
+    b: &[f64],
+    c: &mut [f64],
+    m: usize,
+    k_dim: usize,
+    n: usize,
+    alpha: f64,
+) {
+    const TK: usize = 32;
+    const TN: usize = 64;
+    let mut b_pack = [0.0_f64; TK * TN];
+
+    let mut j0 = 0usize;
+    while j0 < n {
+        let nb = (n - j0).min(TN);
+        let nb4 = nb & !3;
+        let mut k0 = 0usize;
+        while k0 < k_dim {
+            let kb = (k_dim - k0).min(TK);
+            // Pack B[k0..k0+kb, j0..j0+nb] into contiguous L1-resident tile.
+            for p in 0..kb {
+                let src = &b[(k0 + p) * n + j0..(k0 + p) * n + j0 + nb];
+                let dst = &mut b_pack[p * TN..p * TN + nb];
+                if alpha == 1.0 {
+                    dst.copy_from_slice(src);
+                } else {
+                    for (d, &s) in dst.iter_mut().zip(src) {
+                        *d = alpha * s;
+                    }
+                }
+            }
+
+            let mut i = 0usize;
+            while i + 4 <= m {
+                let a0_off = i * k_dim + k0;
+                let a1_off = (i + 1) * k_dim + k0;
+                let a2_off = (i + 2) * k_dim + k0;
+                let a3_off = (i + 3) * k_dim + k0;
+                let c0_off = i * n + j0;
+                let c1_off = (i + 1) * n + j0;
+                let c2_off = (i + 2) * n + j0;
+                let c3_off = (i + 3) * n + j0;
+
+                let mut col = 0usize;
+                while col < nb4 {
+                    let mut acc0 = [0.0_f64; 4];
+                    let mut acc1 = [0.0_f64; 4];
+                    let mut acc2 = [0.0_f64; 4];
+                    let mut acc3 = [0.0_f64; 4];
+                    for p in 0..kb {
+                        let av0 = a[a0_off + p];
+                        let av1 = a[a1_off + p];
+                        let av2 = a[a2_off + p];
+                        let av3 = a[a3_off + p];
+                        let bp = p * TN + col;
+                        let bv0 = b_pack[bp];
+                        let bv1 = b_pack[bp + 1];
+                        let bv2 = b_pack[bp + 2];
+                        let bv3 = b_pack[bp + 3];
+                        acc0[0] += av0 * bv0;
+                        acc0[1] += av0 * bv1;
+                        acc0[2] += av0 * bv2;
+                        acc0[3] += av0 * bv3;
+                        acc1[0] += av1 * bv0;
+                        acc1[1] += av1 * bv1;
+                        acc1[2] += av1 * bv2;
+                        acc1[3] += av1 * bv3;
+                        acc2[0] += av2 * bv0;
+                        acc2[1] += av2 * bv1;
+                        acc2[2] += av2 * bv2;
+                        acc2[3] += av2 * bv3;
+                        acc3[0] += av3 * bv0;
+                        acc3[1] += av3 * bv1;
+                        acc3[2] += av3 * bv2;
+                        acc3[3] += av3 * bv3;
+                    }
+                    for lane in 0..4 {
+                        c[c0_off + col + lane] += acc0[lane];
+                        c[c1_off + col + lane] += acc1[lane];
+                        c[c2_off + col + lane] += acc2[lane];
+                        c[c3_off + col + lane] += acc3[lane];
+                    }
+                    col += 4;
+                }
+                if nb4 < nb {
+                    for p in 0..kb {
+                        let av0 = a[a0_off + p];
+                        let av1 = a[a1_off + p];
+                        let av2 = a[a2_off + p];
+                        let av3 = a[a3_off + p];
+                        let bp = p * TN;
+                        for cc in nb4..nb {
+                            let bv = b_pack[bp + cc];
+                            c[c0_off + cc] += av0 * bv;
+                            c[c1_off + cc] += av1 * bv;
+                            c[c2_off + cc] += av2 * bv;
+                            c[c3_off + cc] += av3 * bv;
+                        }
+                    }
+                }
+                i += 4;
+            }
+
+            while i < m {
+                let a_off = i * k_dim + k0;
+                let c_row = &mut c[i * n + j0..i * n + j0 + nb];
+                for p in 0..kb {
+                    let av = a[a_off + p];
+                    if av != 0.0 {
+                        axpy_unrolled_4(c_row, av, &b_pack[p * TN..p * TN + nb]);
+                    }
+                }
+                i += 1;
+            }
+
+            k0 += kb;
+        }
+        j0 += nb;
     }
 }
 
@@ -2092,51 +2808,119 @@ fn extract_z_from_tableau(
     z
 }
 
+/// Pre-allocated scratch buffers eliminating inner-loop heap allocations during LCP
+/// iterative solving and active-set polishing.
+struct LcpScratch {
+    mz: Vec<f64>,
+    z_bar: Vec<f64>,
+    mz_bar: Vec<f64>,
+    active: Vec<usize>,
+    sub_m_data: Vec<f64>,
+    sub_rhs: Vec<f64>,
+    lu_buf: Vec<f64>,
+    lu_piv: Vec<usize>,
+    lu_scale: Vec<f64>,
+    y_buf: Vec<f64>,
+    z_act: Vec<f64>,
+    candidate: Vec<f64>,
+}
+
+impl LcpScratch {
+    fn new(n: usize) -> Self {
+        Self {
+            mz: vec![0.0_f64; n],
+            z_bar: vec![0.0_f64; n],
+            mz_bar: vec![0.0_f64; n],
+            active: Vec::with_capacity(n),
+            sub_m_data: Vec::new(),
+            sub_rhs: Vec::with_capacity(n),
+            lu_buf: Vec::new(),
+            lu_piv: Vec::with_capacity(n),
+            lu_scale: Vec::with_capacity(n),
+            y_buf: Vec::with_capacity(n),
+            z_act: Vec::with_capacity(n),
+            candidate: vec![0.0_f64; n],
+        }
+    }
+}
+
 fn polish_active_set(problem: &LcpProblem, z: &[f64]) -> Vec<f64> {
-    let base_res = match problem.natural_residual(z) {
+    let mut scratch = LcpScratch::new(z.len());
+    let mut out = z.to_vec();
+    let _ = polish_active_set_in_place(problem, &mut out, &mut scratch);
+    out
+}
+
+/// Polish an LCP iterate `z` in-place via an active-set linear solve using reusable `scratch` buffers.
+/// Returns the resulting natural-map residual.
+fn polish_active_set_in_place(
+    problem: &LcpProblem,
+    z: &mut [f64],
+    scratch: &mut LcpScratch,
+) -> f64 {
+    let base_res = match problem.natural_residual_unchecked(z, &mut scratch.mz) {
         Ok(r) => r,
-        Err(_) => return z.to_vec(),
+        Err(_) => return f64::INFINITY,
     };
     if base_res <= 1e-14 {
-        return z.to_vec();
+        return base_res;
     }
-    let active: Vec<usize> = z
-        .iter()
-        .enumerate()
-        .filter_map(|(i, &zi)| if zi > 1e-13 { Some(i) } else { None })
-        .collect();
-    let k = active.len();
+    scratch.active.clear();
+    for (i, &zi) in z.iter().enumerate() {
+        if zi > 1e-13 {
+            scratch.active.push(i);
+        }
+    }
+    let k = scratch.active.len();
     if k == 0 {
-        return z.to_vec();
+        return base_res;
     }
     let n = problem.q.len();
     let m_data = problem.m.as_slice();
-    let mut sub_m = DenseMatrix::zeros(k, k);
-    let mut sub_rhs = vec![0.0; k];
-    for (ri, &orig_r) in active.iter().enumerate() {
-        sub_rhs[ri] = -problem.q[orig_r];
-        for (ci, &orig_c) in active.iter().enumerate() {
-            let _ = sub_m.set(ri, ci, m_data[orig_r * n + orig_c]);
+    scratch.sub_m_data.resize(k * k, 0.0);
+    scratch.sub_rhs.resize(k, 0.0);
+    for (ri, &orig_r) in scratch.active.iter().enumerate() {
+        scratch.sub_rhs[ri] = -problem.q[orig_r];
+        let src_off = orig_r * n;
+        let dst_off = ri * k;
+        for (ci, &orig_c) in scratch.active.iter().enumerate() {
+            scratch.sub_m_data[dst_off + ci] = m_data[src_off + orig_c];
         }
     }
-    let lu = match LuFactorization::factorize(&sub_m) {
-        Ok(f) => f,
-        Err(_) => return z.to_vec(),
-    };
-    let z_act = match lu.solve(&sub_rhs) {
-        Ok(sol) => sol,
-        Err(_) => return z.to_vec(),
-    };
-    if z_act.iter().any(|&v| !v.is_finite() || v < -1e-12) {
-        return z.to_vec();
+    if LuFactorization::factorize_into_bufs(
+        k,
+        &scratch.sub_m_data,
+        &mut scratch.lu_buf,
+        &mut scratch.lu_piv,
+        &mut scratch.lu_scale,
+    )
+    .is_err()
+    {
+        return base_res;
     }
-    let mut candidate = vec![0.0; n];
-    for (ri, &orig_r) in active.iter().enumerate() {
-        candidate[orig_r] = z_act[ri].max(0.0);
+    scratch.y_buf.resize(k, 0.0);
+    scratch.z_act.resize(k, 0.0);
+    LuFactorization::solve_raw_into(
+        k,
+        &scratch.lu_buf,
+        &scratch.lu_piv,
+        &scratch.sub_rhs,
+        &mut scratch.y_buf,
+        &mut scratch.z_act,
+    );
+    if scratch.z_act.iter().any(|&v| !v.is_finite() || v < -1e-12) {
+        return base_res;
     }
-    match problem.natural_residual(&candidate) {
-        Ok(cand_res) if cand_res < base_res => candidate,
-        _ => z.to_vec(),
+    scratch.candidate.fill(0.0);
+    for (ri, &orig_r) in scratch.active.iter().enumerate() {
+        scratch.candidate[orig_r] = scratch.z_act[ri].max(0.0);
+    }
+    match problem.natural_residual_unchecked(&scratch.candidate, &mut scratch.mz) {
+        Ok(cand_res) if cand_res < base_res => {
+            z.copy_from_slice(&scratch.candidate);
+            cand_res
+        }
+        _ => base_res,
     }
 }
 
@@ -2180,26 +2964,26 @@ fn solve_lcp_pgs(problem: &LcpProblem, config: &LcpConfig) -> Result<LcpSolution
     }
 
     // Saddle-point monotone LCP (zero diagonal rows present): Korpelevich Extragradient
-    // with reusable flat workspace buffers (zero heap allocations inside iteration loop).
+    // with reusable flat scratch buffers (zero heap allocations inside iteration loop).
     let mut z = vec![0.0_f64; n];
-    let mut mz = vec![0.0_f64; n];
-    let mut z_bar = vec![0.0_f64; n];
-    let mut mz_bar = vec![0.0_f64; n];
+    let mut scratch = LcpScratch::new(n);
     let norm_m = problem
         .m
         .frobenius_norm()
         .max(problem.m.inf_norm())
         .max(1.0);
     let mut step = (0.7 / norm_m).min(1.0);
-    let mut residual = problem.natural_residual_unchecked(&z, &mut mz)?;
+    let mut residual = problem.natural_residual_unchecked(&z, &mut scratch.mz)?;
     let mut iter = 0usize;
 
     while iter < config.max_iterations && residual > config.tolerance {
-        problem.m.mat_vec_into(&z, &mut mz)?;
+        problem.m.mat_vec_into(&z, &mut scratch.mz)?;
         for i in 0..n {
-            z_bar[i] = (z[i] - step * (mz[i] + problem.q[i])).max(0.0);
+            scratch.z_bar[i] = (z[i] - step * (scratch.mz[i] + problem.q[i])).max(0.0);
         }
-        problem.m.mat_vec_into(&z_bar, &mut mz_bar)?;
+        problem
+            .m
+            .mat_vec_into(&scratch.z_bar, &mut scratch.mz_bar)?;
 
         // Check Lipschitz contraction condition: step * ||M(z - z_bar)|| <= 0.9 * ||z - z_bar||
         let mut d0 = 0.0_f64;
@@ -2213,19 +2997,19 @@ fn solve_lcp_pgs(problem: &LcpProblem, config: &LcpConfig) -> Result<LcpSolution
         let chunks = n / 4;
         for c in 0..chunks {
             let base = c * 4;
-            let dz0 = z[base] - z_bar[base];
-            let dz1 = z[base + 1] - z_bar[base + 1];
-            let dz2 = z[base + 2] - z_bar[base + 2];
-            let dz3 = z[base + 3] - z_bar[base + 3];
+            let dz0 = z[base] - scratch.z_bar[base];
+            let dz1 = z[base + 1] - scratch.z_bar[base + 1];
+            let dz2 = z[base + 2] - scratch.z_bar[base + 2];
+            let dz3 = z[base + 3] - scratch.z_bar[base + 3];
             d0 += dz0 * dz0;
             d1 += dz1 * dz1;
             d2 += dz2 * dz2;
             d3 += dz3 * dz3;
 
-            let df0 = mz[base] - mz_bar[base];
-            let df1 = mz[base + 1] - mz_bar[base + 1];
-            let df2 = mz[base + 2] - mz_bar[base + 2];
-            let df3 = mz[base + 3] - mz_bar[base + 3];
+            let df0 = scratch.mz[base] - scratch.mz_bar[base];
+            let df1 = scratch.mz[base + 1] - scratch.mz_bar[base + 1];
+            let df2 = scratch.mz[base + 2] - scratch.mz_bar[base + 2];
+            let df3 = scratch.mz[base + 3] - scratch.mz_bar[base + 3];
             f0 += df0 * df0;
             f1 += df1 * df1;
             f2 += df2 * df2;
@@ -2234,8 +3018,8 @@ fn solve_lcp_pgs(problem: &LcpProblem, config: &LcpConfig) -> Result<LcpSolution
         let mut d_rem = 0.0_f64;
         let mut f_rem = 0.0_f64;
         for i in (chunks * 4)..n {
-            let dz = z[i] - z_bar[i];
-            let df = mz[i] - mz_bar[i];
+            let dz = z[i] - scratch.z_bar[i];
+            let df = scratch.mz[i] - scratch.mz_bar[i];
             d_rem += dz * dz;
             f_rem += df * df;
         }
@@ -2248,7 +3032,7 @@ fn solve_lcp_pgs(problem: &LcpProblem, config: &LcpConfig) -> Result<LcpSolution
         }
 
         for i in 0..n {
-            z[i] = (z[i] - step * (mz_bar[i] + problem.q[i])).max(0.0);
+            z[i] = (z[i] - step * (scratch.mz_bar[i] + problem.q[i])).max(0.0);
         }
         if fdiff_sq > 0.0 && step * step * fdiff_sq < 0.25 * diff_sq {
             step = (step * 1.15).min(10.0 / norm_m);
@@ -2256,12 +3040,10 @@ fn solve_lcp_pgs(problem: &LcpProblem, config: &LcpConfig) -> Result<LcpSolution
 
         iter += 1;
         if iter % 25 == 0 || iter == config.max_iterations {
-            residual = problem.natural_residual_unchecked(&z, &mut mz)?;
+            residual = problem.natural_residual_unchecked(&z, &mut scratch.mz)?;
             if residual < 1e-4 {
-                let polished = polish_active_set(problem, &z);
-                let pres = problem.natural_residual_unchecked(&polished, &mut mz)?;
+                let pres = polish_active_set_in_place(problem, &mut z, &mut scratch);
                 if pres <= config.tolerance {
-                    z = polished;
                     residual = pres;
                     break;
                 }
@@ -2269,14 +3051,16 @@ fn solve_lcp_pgs(problem: &LcpProblem, config: &LcpConfig) -> Result<LcpSolution
         }
     }
 
-    let z_final = polish_active_set(problem, &z);
-    let res_final = problem.natural_residual_unchecked(&z_final, &mut mz)?;
-    if res_final < residual {
-        z = z_final;
-        residual = res_final;
+    if residual > config.tolerance {
+        residual = polish_active_set_in_place(problem, &mut z, &mut scratch);
     }
-    problem.m.mat_vec_into(&z, &mut mz)?;
-    let w: Vec<f64> = mz.iter().zip(&problem.q).map(|(a, b)| a + b).collect();
+    problem.m.mat_vec_into(&z, &mut scratch.mz)?;
+    let w: Vec<f64> = scratch
+        .mz
+        .iter()
+        .zip(&problem.q)
+        .map(|(a, b)| a + b)
+        .collect();
 
     Ok(LcpSolution {
         z,

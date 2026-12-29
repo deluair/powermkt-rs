@@ -65,6 +65,7 @@ impl Xoshiro256StarStar {
     }
 
     /// Generate the next uniform 64-bit unsigned integer.
+    #[inline]
     pub fn next_u64(&mut self) -> u64 {
         let result = self.s[1].wrapping_mul(5).rotate_left(7).wrapping_mul(9);
         let t = self.s[1] << 17;
@@ -81,6 +82,7 @@ impl Xoshiro256StarStar {
     }
 
     /// Generate a uniform IEEE-754 `f64` in `[0.0, 1.0)` using the top 53 random bits.
+    #[inline]
     pub fn next_f64(&mut self) -> f64 {
         const SCALE: f64 = 1.0 / ((1u64 << 53) as f64);
         ((self.next_u64() >> 11) as f64) * SCALE
@@ -98,7 +100,8 @@ impl Xoshiro256StarStar {
         Ok(low + (high - low) * self.next_f64())
     }
 
-    /// Draw an unbiased uniform integer in `[0, bound)` using rejection sampling.
+    /// Draw an unbiased uniform integer in `[0, bound)` using Lemire's divisionless rejection method.
+    #[inline]
     pub fn next_usize_below(&mut self, bound: usize) -> Result<usize> {
         if bound == 0 {
             return Err(PowermktError::InvalidParameter {
@@ -108,13 +111,18 @@ impl Xoshiro256StarStar {
             });
         }
         let bound_u64 = bound as u64;
-        let threshold = bound_u64.wrapping_neg() % bound_u64;
-        loop {
-            let r = self.next_u64();
-            if r >= threshold {
-                return Ok((r % bound_u64) as usize);
+        let mut x = self.next_u64();
+        let mut m = (x as u128) * (bound_u64 as u128);
+        let mut l = m as u64;
+        if l < bound_u64 {
+            let threshold = bound_u64.wrapping_neg() % bound_u64;
+            while l < threshold {
+                x = self.next_u64();
+                m = (x as u128) * (bound_u64 as u128);
+                l = m as u64;
             }
         }
+        Ok((m >> 64) as usize)
     }
 
     /// Draw a Bernoulli trial returning `true` with probability `p in [0.0, 1.0]`.
@@ -140,6 +148,44 @@ impl Xoshiro256StarStar {
         } else {
             self.next_f64() < p
         }
+    }
+
+    /// Precompute the exact 53-bit integer threshold for [`Self::bernoulli_with_threshold`].
+    ///
+    /// Returns `0` when `p <= 0.0` (always `false`, no PRNG draw), `1 << 53` when `p >= 1.0`
+    /// (always `true`, no PRNG draw), and `ceil(p * 2^53)` in `1..(1 << 53)` otherwise so
+    /// `(next_u64() >> 11) < threshold` is bit-for-bit identical to `next_f64() < p`.
+    #[inline]
+    pub(crate) fn bernoulli_u64_threshold(p: f64) -> u64 {
+        const FULL: u64 = 1u64 << 53;
+        if p <= 0.0 {
+            0
+        } else if p >= 1.0 {
+            FULL
+        } else {
+            (p * (FULL as f64)).ceil() as u64
+        }
+    }
+
+    /// Draw a Bernoulli trial using a precomputed threshold from [`Self::bernoulli_u64_threshold`].
+    /// Eliminates `u64 -> f64` conversion and floating-point multiplication per trial while
+    /// producing bit-for-bit identical outcomes and PRNG state transitions to [`Self::bernoulli_fast`].
+    #[inline]
+    pub(crate) fn bernoulli_with_threshold(&mut self, thresh: u64) -> bool {
+        const FULL: u64 = 1u64 << 53;
+        if thresh == 0 {
+            false
+        } else if thresh >= FULL {
+            true
+        } else {
+            (self.next_u64() >> 11) < thresh
+        }
+    }
+
+    /// Branchless Bernoulli trial for thresholds guaranteed strictly inside `1..(1 << 53)`.
+    #[inline]
+    pub(crate) fn bernoulli_strict_threshold(&mut self, thresh: u64) -> bool {
+        (self.next_u64() >> 11) < thresh
     }
 
     /// Draw a standard normal `N(0, 1)` variate via the Box-Muller transform.

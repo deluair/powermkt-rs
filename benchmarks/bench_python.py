@@ -1748,6 +1748,7 @@ def main() -> None:
             result["parity"] = run_parity_oracle(data)
         else:
             result["bench"] = run_bench_pipeline(data, args.draws, args.bootstrap, args.runs)
+            result["scale_ms_median"] = float(result["bench"]["median_ms"])
         out_path.parent.mkdir(parents=True, exist_ok=True)
         out_path.write_text(json.dumps(result, indent=2) + "\n", encoding="utf-8")
         print(json.dumps(result, indent=2))
@@ -1777,6 +1778,7 @@ def main() -> None:
         "python_version": sys.version.split()[0],
         "numpy_version": np.__version__,
         "peak_rss_mb": peak_rss_mb(),
+        "scale_ms_median": float(s_bench["median_ms"]) if s_bench is not None else None,
         "parity_dataset": {
             "path": str(parity_csv),
             "io_ms": p_io_ms,
@@ -1796,6 +1798,7 @@ def main() -> None:
     summary = {
         "output": str(out_path),
         "peak_rss_mb": payload["peak_rss_mb"],
+        "scale_ms_median": payload["scale_ms_median"],
         "parity_oracle_ms": p_parity["elapsed_ms"],
         "parity_bench_median_ms": p_bench["median_ms"] if p_bench else None,
         "scale_oracle_ms": s_parity["elapsed_ms"],

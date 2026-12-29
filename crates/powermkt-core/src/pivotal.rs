@@ -321,6 +321,11 @@ struct FleetCapProfile {
     top_k_sum: f64,
     top_k_minus_1_sum: f64,
     top_k_set: Vec<bool>,
+    /// Largest strategic (or overall if none strategic) firm ID and capacity for O(1) hourly RSI.
+    dominant_firm_id: Option<usize>,
+    dominant_rest_cap: f64,
+    /// Minimum net residual supply `K_tot - max_f K_f^net` across strategic firms.
+    dominant_rest_net_cap: f64,
 }
 
 /// Multi-hour PSI, RSI, TPS, HHI, and Lerner structural screen analyzer.
@@ -374,8 +379,121 @@ impl PivotalAnalyzer {
         .min(hours.len())
         .max(1);
 
-        let (hourly, firm_accums): (Vec<HourlyScreenResult>, Vec<FirmAccum>) =
-            if n_threads <= 1 || hours.len() < 64 {
+        let all_default_contracts = hours.iter().all(|h| h.firm_contracts_mw.is_none());
+
+        let (hourly, firm_stats_override): (
+            Vec<HourlyScreenResult>,
+            Option<Vec<FirmPivotalStats>>,
+        ) = if all_default_contracts {
+            // Fast O(T + F log T) path: fleet capacities and contracts are static across hours,
+            // so hourly market RSI is O(1) per hour and firm pivotal counts reduce to binary searches
+            // over the sorted residual-demand vector instead of an O(T * F) nested loop.
+            let hourly: Vec<HourlyScreenResult> = if n_threads <= 1 || hours.len() < 512 {
+                process_hour_chunk_static(hours, &profile, &self.config)
+            } else {
+                let chunk_size = hours.len().div_ceil(n_threads);
+                let mut results: Vec<Result<Vec<HourlyScreenResult>>> =
+                    Vec::with_capacity(n_threads);
+                thread::scope(|s| {
+                    let mut handles = Vec::with_capacity(n_threads);
+                    for chunk in hours.chunks(chunk_size) {
+                        let prof_ref = &profile;
+                        let cfg_ref = &self.config;
+                        handles.push(
+                            s.spawn(move || process_hour_chunk_static(chunk, prof_ref, cfg_ref)),
+                        );
+                    }
+                    for h in handles {
+                        match h.join() {
+                            Ok(res) => results.push(Ok(res)),
+                            Err(_) => results.push(Err(PowermktError::InvalidDomain {
+                                message: "PivotalAnalyzer worker thread panicked unexpectedly"
+                                    .to_string(),
+                            })),
+                        }
+                    }
+                });
+                let mut all_hourly = Vec::with_capacity(hours.len());
+                for part in results {
+                    all_hourly.extend(part?);
+                }
+                all_hourly
+            };
+
+            let mut pos_q = Vec::with_capacity(hours.len());
+            let mut sum_inv_q = CompensatedSum::new();
+            let mut max_q = 0.0_f64;
+            for hr in &hourly {
+                let q = hr.residual_demand_mw;
+                if q > 0.0 {
+                    pos_q.push(q);
+                    sum_inv_q.add(1.0 / q);
+                    if q > max_q {
+                        max_q = q;
+                    }
+                }
+            }
+            pos_q.sort_by(f64::total_cmp);
+            let n_pos = pos_q.len();
+            let pos_denom = if n_pos > 0 { n_pos as f64 } else { 1.0 };
+            let mean_inv_q = if n_pos > 0 {
+                Some(sum_inv_q.total() / pos_denom)
+            } else {
+                None
+            };
+
+            let firms: Vec<FirmPivotalStats> = fleet
+                .firms
+                .iter()
+                .enumerate()
+                .map(|(f_idx, firm)| {
+                    let rest_cap = profile.total_cap - profile.firm_caps[f_idx];
+                    let rest_net = profile.total_cap - profile.default_net_caps[f_idx];
+                    let joint_withheld = if profile.top_k_set[f_idx] {
+                        profile.top_k_sum
+                    } else {
+                        profile.firm_caps[f_idx] + profile.top_k_minus_1_sum
+                    };
+                    let tps_rest = profile.total_cap - joint_withheld;
+
+                    let piv_h = n_pos - pos_q.partition_point(|&q| q <= rest_cap);
+                    let piv_net_h = n_pos - pos_q.partition_point(|&q| q <= rest_net);
+                    let tps_h = n_pos - pos_q.partition_point(|&q| q <= tps_rest);
+
+                    FirmPivotalStats {
+                        firm_id: firm.id,
+                        firm_name: firm.name.clone(),
+                        available_capacity_mw: profile.firm_caps[f_idx],
+                        capacity_share: profile.capacity_shares[f_idx],
+                        pivotal_hours: piv_h,
+                        pivotal_share: if n_pos > 0 {
+                            (piv_h as f64) / pos_denom
+                        } else {
+                            0.0
+                        },
+                        pivotal_hours_net: piv_net_h,
+                        pivotal_share_net: if n_pos > 0 {
+                            (piv_net_h as f64) / pos_denom
+                        } else {
+                            0.0
+                        },
+                        joint_k_pivotal_hours: tps_h,
+                        mean_rsi: mean_inv_q.map(|m| rest_cap * m),
+                        min_rsi: if n_pos > 0 {
+                            Some(rest_cap / max_q)
+                        } else {
+                            None
+                        },
+                        mean_rsi_net: mean_inv_q.map(|m| rest_net * m),
+                    }
+                })
+                .collect();
+
+            (hourly, Some(firms))
+        } else {
+            let (hourly, firm_accums): (Vec<HourlyScreenResult>, Vec<FirmAccum>) = if n_threads <= 1
+                || hours.len() < 64
+            {
                 process_hour_chunk(hours, &profile, &self.config)
             } else {
                 let chunk_size = hours.len().div_ceil(n_threads);
@@ -409,6 +527,48 @@ impl PivotalAnalyzer {
                 }
                 (all_hourly, merged_firms)
             };
+
+            let positive_demand_hours = hourly
+                .iter()
+                .filter(|hr| hr.residual_demand_mw > 0.0)
+                .count();
+            let pos_denom = if positive_demand_hours > 0 {
+                positive_demand_hours as f64
+            } else {
+                1.0
+            };
+            let firms: Vec<FirmPivotalStats> = fleet
+                .firms
+                .iter()
+                .enumerate()
+                .map(|(f_idx, firm)| {
+                    let acc = &firm_accums[f_idx];
+                    FirmPivotalStats {
+                        firm_id: firm.id,
+                        firm_name: firm.name.clone(),
+                        available_capacity_mw: profile.firm_caps[f_idx],
+                        capacity_share: profile.capacity_shares[f_idx],
+                        pivotal_hours: acc.pivotal_hours,
+                        pivotal_share: if positive_demand_hours > 0 {
+                            (acc.pivotal_hours as f64) / pos_denom
+                        } else {
+                            0.0
+                        },
+                        pivotal_hours_net: acc.pivotal_hours_net,
+                        pivotal_share_net: if positive_demand_hours > 0 {
+                            (acc.pivotal_hours_net as f64) / pos_denom
+                        } else {
+                            0.0
+                        },
+                        joint_k_pivotal_hours: acc.joint_k_pivotal_hours,
+                        mean_rsi: acc.rsi_stats.mean(),
+                        min_rsi: acc.rsi_stats.min(),
+                        mean_rsi_net: acc.rsi_net_stats.mean(),
+                    }
+                })
+                .collect();
+            (hourly, Some(firms))
+        };
 
         let mut positive_demand_hours = 0usize;
         let mut non_positive_demand_hours = 0usize;
@@ -478,36 +638,7 @@ impl PivotalAnalyzer {
             1.0
         };
 
-        let firms: Vec<FirmPivotalStats> = fleet
-            .firms
-            .iter()
-            .enumerate()
-            .map(|(f_idx, firm)| {
-                let acc = &firm_accums[f_idx];
-                FirmPivotalStats {
-                    firm_id: firm.id,
-                    firm_name: firm.name.clone(),
-                    available_capacity_mw: profile.firm_caps[f_idx],
-                    capacity_share: profile.capacity_shares[f_idx],
-                    pivotal_hours: acc.pivotal_hours,
-                    pivotal_share: if positive_demand_hours > 0 {
-                        (acc.pivotal_hours as f64) / pos_denom
-                    } else {
-                        0.0
-                    },
-                    pivotal_hours_net: acc.pivotal_hours_net,
-                    pivotal_share_net: if positive_demand_hours > 0 {
-                        (acc.pivotal_hours_net as f64) / pos_denom
-                    } else {
-                        0.0
-                    },
-                    joint_k_pivotal_hours: acc.joint_k_pivotal_hours,
-                    mean_rsi: acc.rsi_stats.mean(),
-                    min_rsi: acc.rsi_stats.min(),
-                    mean_rsi_net: acc.rsi_net_stats.mean(),
-                }
-            })
-            .collect();
+        let firms = firm_stats_override.unwrap_or_default();
 
         let diagnostics = compute_pivotal_diagnostics(hours, &hourly, &self.config)?;
 
@@ -672,6 +803,25 @@ fn build_capacity_profile(fleet: &Fleet, config: &PivotalConfig) -> FleetCapProf
         top_k_set[fid] = true;
     }
 
+    // Precompute the single dominant strategic firm (smallest rest_cap, tie-broken by lowest ID)
+    // and minimum net rest capacity across strategic firms for O(1) hourly market RSI evaluation.
+    let mut dominant_firm_id: Option<usize> = None;
+    let mut dominant_rest_cap = f64::INFINITY;
+    let mut dominant_rest_net_cap = f64::INFINITY;
+    for f in 0..n_firms {
+        if !any_strategic || firm_is_strategic[f] {
+            let rest_cap = total_cap - firm_caps[f];
+            if rest_cap < dominant_rest_cap {
+                dominant_rest_cap = rest_cap;
+                dominant_firm_id = Some(f);
+            }
+            let rest_net = total_cap - default_net_caps[f];
+            if rest_net < dominant_rest_net_cap {
+                dominant_rest_net_cap = rest_net;
+            }
+        }
+    }
+
     FleetCapProfile {
         firm_caps,
         firm_is_strategic,
@@ -686,7 +836,100 @@ fn build_capacity_profile(fleet: &Fleet, config: &PivotalConfig) -> FleetCapProf
         top_k_sum,
         top_k_minus_1_sum,
         top_k_set,
+        dominant_firm_id,
+        dominant_rest_cap,
+        dominant_rest_net_cap,
     }
+}
+
+/// Fast O(1)-per-hour screen evaluation when no per-hour contract overrides are present.
+fn process_hour_chunk_static(
+    hours: &[MarketHour],
+    profile: &FleetCapProfile,
+    config: &PivotalConfig,
+) -> Vec<HourlyScreenResult> {
+    let mut out = Vec::with_capacity(hours.len());
+    let hhi_regime = config.classify_hhi(profile.capacity_hhi);
+    let has_ranked = !profile.ranked_firms.is_empty();
+    let joint_k_rest = profile.total_cap - profile.top_k_sum;
+    let has_dom = profile.dominant_firm_id.is_some();
+
+    for h in hours {
+        let q_res = h.residual_demand_mw();
+        if q_res <= 0.0 {
+            out.push(HourlyScreenResult {
+                hour: h.hour,
+                residual_demand_mw: q_res,
+                total_available_capacity_mw: profile.total_cap,
+                market_rsi: None,
+                market_rsi_net: None,
+                joint_k_rsi: None,
+                is_any_firm_pivotal: false,
+                is_any_firm_pivotal_net: false,
+                is_joint_k_pivotal: false,
+                dominant_firm_id: None,
+                capacity_hhi: profile.capacity_hhi,
+                net_capacity_hhi: profile.default_net_capacity_hhi,
+                hhi_regime,
+                theoretical_cournot_lerner: None,
+                theoretical_bms_lerner: None,
+            });
+            continue;
+        }
+
+        let market_rsi = if has_dom {
+            Some(profile.dominant_rest_cap / q_res)
+        } else {
+            None
+        };
+        let market_rsi_net = if has_dom {
+            Some(profile.dominant_rest_net_cap / q_res)
+        } else {
+            None
+        };
+        let is_any_firm_pivotal = has_dom && profile.dominant_rest_cap < q_res;
+        let is_any_firm_pivotal_net = has_dom && profile.dominant_rest_net_cap < q_res;
+        let joint_k_rsi = if has_ranked {
+            Some(joint_k_rest / q_res)
+        } else {
+            None
+        };
+        let is_joint_k_pivotal = has_ranked && joint_k_rest < q_res;
+
+        let eps_opt = h
+            .demand_elasticity
+            .or(config.default_demand_elasticity)
+            .filter(|&e| e < 0.0);
+
+        let (theoretical_cournot_lerner, theoretical_bms_lerner) = match eps_opt {
+            Some(eps) => {
+                let abs_eps = eps.abs();
+                let cournot_l = profile.hhi_norm / abs_eps;
+                let bms_l = (profile.hhi_norm - profile.default_bms_contract_dot / q_res) / abs_eps;
+                (Some(cournot_l), Some(bms_l))
+            }
+            None => (None, None),
+        };
+
+        out.push(HourlyScreenResult {
+            hour: h.hour,
+            residual_demand_mw: q_res,
+            total_available_capacity_mw: profile.total_cap,
+            market_rsi,
+            market_rsi_net,
+            joint_k_rsi,
+            is_any_firm_pivotal,
+            is_any_firm_pivotal_net,
+            is_joint_k_pivotal,
+            dominant_firm_id: profile.dominant_firm_id,
+            capacity_hhi: profile.capacity_hhi,
+            net_capacity_hhi: profile.default_net_capacity_hhi,
+            hhi_regime,
+            theoretical_cournot_lerner,
+            theoretical_bms_lerner,
+        });
+    }
+    out
 }
 
 fn process_hour_chunk(
@@ -874,7 +1117,7 @@ fn compute_pivotal_diagnostics(
 
     let mut tight_stats = WelfordStats::new();
     let mut uncon_stats = WelfordStats::new();
-    let mut paired_prices = Vec::with_capacity(hourly.len());
+    let mut prices_base = Vec::with_capacity(hourly.len());
     let mut n_tight = 0usize;
 
     for (mh, sr) in hours.iter().zip(hourly) {
@@ -892,7 +1135,7 @@ fn compute_pivotal_diagnostics(
                 } else {
                     uncon_stats.push(mh.observed_price);
                 }
-                paired_prices.push((mh.observed_price, is_tight));
+                prices_base.push(mh.observed_price);
             }
         }
     }
@@ -969,7 +1212,6 @@ fn compute_pivotal_diagnostics(
     // a full shuffle while cutting work by >= 2x and scaling across threads via `std::thread::scope`.
     let permutation_p_value = if n_tight >= 1 && n_tight < n_valid {
         let obs_diff = tight_price_premium.unwrap_or(0.0).abs();
-        let prices_base: Vec<f64> = paired_prices.into_iter().map(|(p, _)| p).collect();
         let total_price_sum = compensated_sum_unrolled_4(&prices_base);
         let n_uncon = n_valid - n_tight;
         let sample_k = n_tight.min(n_uncon);
@@ -990,18 +1232,39 @@ fn compute_pivotal_diagnostics(
         .min(n_perm)
         .max(1);
 
+        let use_swap_unwind = sample_k.saturating_mul(8) < n_valid;
         let run_perm_chunk = |start_p: usize, end_p: usize| -> Result<usize> {
-            let mut work = vec![0.0_f64; n_valid];
+            let mut work = prices_base.clone();
+            let mut swap_j = if use_swap_unwind {
+                vec![0usize; sample_k]
+            } else {
+                Vec::new()
+            };
             let mut local_exceed = 0usize;
             for p_idx in start_p..end_p {
-                work.copy_from_slice(&prices_base);
+                if !use_swap_unwind {
+                    work.copy_from_slice(&prices_base);
+                }
                 let mut rng = Xoshiro256StarStar::from_seed_and_stream(perm_seed, p_idx as u64);
                 // Partial Fisher-Yates selects `sample_k` elements uniformly without replacement into `work[..sample_k]`.
-                for i in 0..sample_k {
-                    let j = i + rng.next_usize_below(n_valid - i)?;
-                    work.swap(i, j);
+                if use_swap_unwind {
+                    for (i, slot) in swap_j.iter_mut().enumerate().take(sample_k) {
+                        let j = i + rng.next_usize_below(n_valid - i)?;
+                        *slot = j;
+                        work.swap(i, j);
+                    }
+                } else {
+                    for i in 0..sample_k {
+                        let j = i + rng.next_usize_below(n_valid - i)?;
+                        work.swap(i, j);
+                    }
                 }
                 let sample_sum = sum_unrolled_4(&work[..sample_k]);
+                if use_swap_unwind {
+                    for i in (0..sample_k).rev() {
+                        work.swap(i, swap_j[i]);
+                    }
+                }
                 let (sum_tight, sum_uncon) = if sample_is_tight {
                     (sample_sum, total_price_sum - sample_sum)
                 } else {

@@ -571,14 +571,17 @@ impl SfeSolver {
             }
         }
 
+        let states = vec![FirmState::Active; firms.len()];
+        let mut quantities_buf = vec![0.0_f64; firms.len()];
         for k in 0..num_grid_points {
             let frac = (k as f64) / ((num_grid_points - 1) as f64);
             let p = price_min + frac * (price_max - price_min);
             let dp = (p - c0).max(0.0);
-            let quantities: Vec<f64> = betas.iter().map(|&b| b * dp).collect();
-            let states = vec![FirmState::Active; firms.len()];
-            let gp = build_grid_point(firms, demand, p, &quantities, &betas, &states);
-            let foc_res = compute_foc_residual(firms, demand, p, &quantities, &betas, &states);
+            for (dst, &b) in quantities_buf.iter_mut().zip(&betas) {
+                *dst = b * dp;
+            }
+            let gp = build_grid_point(firms, demand, p, &quantities_buf, &betas, &states);
+            let foc_res = compute_foc_residual(firms, demand, p, &quantities_buf, &betas, &states);
             if foc_res > max_foc_residual {
                 max_foc_residual = foc_res;
             }
@@ -1646,7 +1649,7 @@ fn solve_cournot_peak(firms: &[SfeFirmSpec], demand: &SfeDemandSpec) -> Result<(
         let p_kink = demand.fringe_intercept;
         let q_kink =
             (demand.demand_intercept + demand.theta_max - demand.demand_slope * p_kink).max(0.0);
-        let eval_q = |b_tilde: f64| -> Vec<f64> {
+        let eval_q_sum = |b_tilde: f64| -> f64 {
             firms
                 .iter()
                 .map(|f| {
@@ -1654,14 +1657,14 @@ fn solve_cournot_peak(firms: &[SfeFirmSpec], demand: &SfeDemandSpec) -> Result<(
                         / (f.cost_slope + b_tilde))
                         .clamp(0.0, f.capacity_mw)
                 })
-                .collect()
+                .sum()
         };
         let mut lo = b_with_fringe;
         let mut hi = b_no_fringe;
-        let mut f_lo = eval_q(lo).iter().sum::<f64>() - q_kink;
+        let mut f_lo = eval_q_sum(lo) - q_kink;
         for _ in 0..80 {
             let mid = 0.5 * (lo + hi);
-            let f_mid = eval_q(mid).iter().sum::<f64>() - q_kink;
+            let f_mid = eval_q_sum(mid) - q_kink;
             if f_mid.abs() <= 1e-12 * (1.0 + q_kink) || (hi - lo) <= 1e-15 * (1.0 + mid) {
                 lo = mid;
                 hi = mid;
@@ -1674,7 +1677,15 @@ fn solve_cournot_peak(firms: &[SfeFirmSpec], demand: &SfeDemandSpec) -> Result<(
                 hi = mid;
             }
         }
-        let q_kink_vec = eval_q(0.5 * (lo + hi));
+        let b_star = 0.5 * (lo + hi);
+        let q_kink_vec: Vec<f64> = firms
+            .iter()
+            .map(|f| {
+                ((p_kink - f.cost_intercept + b_star * f.forward_contract_mw)
+                    / (f.cost_slope + b_star))
+                    .clamp(0.0, f.capacity_mw)
+            })
+            .collect();
         Ok((p_kink, q_kink_vec))
     }
 }

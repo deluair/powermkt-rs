@@ -2,80 +2,81 @@
 
 **Wholesale Electricity Market Power Estimation & Equilibrium Modeling in Pure Base Rust**
 
-`powermkt-rs` implements the core empirical and structural models of wholesale electricity market power in pure base Rust (`[dependencies]` empty in `powermkt-core`):
+`powermkt-rs` solves the computational and replication bottleneck in empirical industrial organization (IO) and energy finance studies of wholesale power markets—where 8,760-hour merit-order Monte Carlo simulations, circular moving-block bootstraps, asymmetric Supply Function Equilibrium (SFE) ODEs, and transmission-constrained Cournot-Nash complementarity systems routinely take 4–26 seconds per specification in Python, R, or Stata—in **pure base Rust** (`[dependencies]` empty in `powermkt-core`):
 
-1. **BBW (2002, *AER*) Competitive Benchmark & Markup Decomposition** — Merit-order step and piecewise-linear marginal-cost stack, Monte Carlo forced-outage simulation, exact four-component wholesale expenditure decomposition (production cost, inframarginal Ricardian rent, scarcity rent, oligopoly markup rent), constant-elasticity Harberger deadweight loss, Newey-West HAC / day-cluster CR1 / 1,000-draw Rademacher sign-permutation inference, and circular moving-block bootstrap standard errors.
+1. **BBW (2002, *AER*) Competitive Benchmark & Markup Decomposition** — Merit-order step and piecewise-linear marginal-cost stack, Monte Carlo forced-outage simulation, exact four-component wholesale expenditure decomposition (production cost, inframarginal Ricardian rent, scarcity rent, oligopoly markup rent), constant-elasticity Harberger deadweight loss, Newey-West HAC / day-cluster CR1 / 1,000-draw Rademacher sign-permutation inference, and Politis-Romano circular moving-block bootstrap standard errors.
 2. **PSI, RSI, TPS, HHI & BMS (2008, *AER*) Structural Screens** — Gross and forward-contract-adjusted Pivotal Supplier Index (PSI) and Residual Supply Index (RSI), FERC/PJM joint $k$-pivotal / Three-Pivotal-Supplier (TPS) test, capacity and output HHI, Sheffrin (2002) RSI-price regression (HC1, HAC, day-cluster CR1), Welch-Satterthwaite $t$-test, and Fisher-Yates permutation diagnostics across 8,760 hours.
 3. **Klemperer-Meyer (1989, *Econometrica*) & Green-Newbery (1992, *JPE*) Asymmetric SFE** — Closed-form linear asymmetric Supply Function Equilibrium fixed point and adaptive Dormand-Prince RK45(4) ODE solver with exact Sherman-Morrison active-set inversion, capacity/shutdown event detection, cubic Hermite shock clearing, and monotonicity SOC checks.
-4. **Transmission-Constrained Cournot-Nash Equilibrium** — Linearized DC-OPF PTDF construction, monotone POOLCO (Hobbs 2001 / Metzler, Hobbs & Pang 2003) and Bilateral no-arbitrage LCPs, Competitive DC-OPF benchmark, Lemke complementary pivoting, Projected Gauss-Seidel/SOR, water-filling damped iterative best-response (scaling to 1,500+ units), and natural-map KKT residual verification.
+4. **Transmission-Constrained Cournot-Nash Equilibrium** — Linearized DC-OPF PTDF construction, monotone POOLCO (Hobbs 2001; Metzler, Hobbs & Pang 2003) and Bilateral no-arbitrage LCPs, Competitive DC-OPF benchmark, lexicographic Lemke complementary pivoting, Projected Gauss-Seidel/SOR, water-filling damped iterative best-response (scaling to 1,500+ units), and natural-map KKT residual verification.
 
 ### Why Pure Base Rust Matters for Empirical Research
 
-- **Zero external dependencies.** `crates/powermkt-core/Cargo.toml` has an empty `[dependencies]` table; `crates/powermkt-cli` depends solely on `powermkt-core`. `Cargo.lock` contains only those two crates—eliminating dependency rot in journal replication packages and keeping builds self-contained and auditable.
+- **Zero external dependencies.** `crates/powermkt-core/Cargo.toml` has an empty `[dependencies]` table; `crates/powermkt-cli` depends solely on `powermkt-core`. `Cargo.lock` contains only those two crates—eliminating dependency rot in journal replication packages and keeping builds self-contained, offline-reproducible, and auditable.
 - **Strict numerical & memory discipline.** Enforces `#![forbid(unsafe_code)]`, zero `unwrap()`/`expect()` calls in library and CLI `src/` (typed `Result<T, PowermktError>`), IEEE-754 `f64` everywhere, Neumaier compensated summation for 8,760-hour totals, Welford/Chan online variance, row-scaled partial-pivoting LU and diagonal-relative Cholesky factorizations, and dynamic convergence caps in incomplete gamma/beta CDFs.
 - **Deterministic multi-core parallelism.** Parallelizes Monte Carlo outage draws, 8,760-hour screens, and circular block bootstraps with `std::thread::scope` and `SplitMix64`/`Xoshiro256StarStar` stream splitting. Outputs agree to every printed digit across 10-thread and 18-thread hosts.
-- **Low memory footprint.** On the 1,500-unit × 8,760-hour US fleet (`scale.csv`), peak RSS is **18.43 MiB** in Rust vs **114.07 MiB** in Python/NumPy (**6.19× less RAM**).
+- **Low memory footprint.** On the 1,500-unit × 8,760-hour US fleet (`scale.csv`), peak RSS on `b2` is **21.09 MiB** in Rust vs **118.70 MiB** in Python/NumPy (**5.63× less RAM**, [`benchmarks/parity_summary.json`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/parity_summary.json)).
 
 ---
 
 ## Live Measured Benchmarks
 
-All timings below are exact, live-measured wall-clock medians from [`benchmarks/results.json`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/results.json) and [`benchmarks/parity_summary.json`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/parity_summary.json). **No number is interpolated, scaled, or extrapolated.**
+All timings, speedups, and parity values below are taken directly from [`benchmarks/results.json`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/results.json) (primary fleet capture) and [`benchmarks/parity_summary.json`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/parity_summary.json) (same-host matched-workload comparison and 175-field cross-engine parity audit). **No number is interpolated, rescaled, or extrapolated.**
 
-### 1. Fleet Benchmark Sweep (`benchmarks/results.json`, measured `2026-12-29T09:49:48Z`)
+### 1. Multi-Host Fleet Benchmark Sweep (`benchmarks/results.json`, measured `2026-12-29T17:20:26Z`)
 
 Dataset: **`scale.csv`** — 1,500 operable US EIA-860/923 generators × 324 firms × 8,760 hours, 200 circular 24-hour block bootstraps.
 
-> **Disclosure on `results.json` status and draw counts:**
-> - `rust_b2` and `rust_parity` are `null` in `benchmarks/results.json` (not populated in that fleet capture; top-level `parity` and `speedups` maps are `{}`). All other fleet runs (`rust_ms5`, `rust_m5`, `rust_m4`, `rust_mm4`, `python_m4`, `python_b2`, `r_m5`, `stata_mm4`) exited cleanly (`rc = 0`).
-> - Rust fleet runs executed the CLI default of **100 BBW Monte Carlo outage draws**—**3.33× more draws** than the 30-draw runs of Python, R 4.6.2, and StataNow 19.5 SE. Raw wall-clock medians are reported directly with zero linear rescaling.
-> - `stata_mm4` capped `scale.csv` from 3 warm runs to 1 run (`†`) to stay within its 60 s timeout.
-> - R 4.6.2 and StataNow 19.5 SE report integer-millisecond clock resolution, so sub-millisecond SFE solves register as `0.00 ms` (`*`).
+> **Honest Disclosure on `benchmarks/results.json` Status & Workloads:**
+> - **Skipped / Failed / Null entries in `results.json`:** `rust_b2`, `rust_parity`, `rust_m5`, and `r_m5` are `null` (`diagnostics.r_rc = -1`, failed during `rsync` staging to `/Users/ratna` on `m5`), and top-level `parity`, `speedups`, and `cross_arch` objects are `{}`. (Same-host `b2` Rust benchmarks and all cross-engine parity checks are recorded separately in [`benchmarks/parity_summary.json`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/parity_summary.json) below, and an earlier standalone R 4.6.2 run on `m5` is in [`benchmarks/r_results.json`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/r_results.json).)
+> - **Asymmetric BBW draw counts:** Rust fleet runs (`rust_ms5`, `rust_m4`, `rust_mm4`) executed **100 BBW Monte Carlo outage draws**—**3.33× more draws** than the **30-draw** runs of `python_m4`, `python_b2`, and `stata_mm4`. Raw wall-clock medians are reported directly with zero linear rescaling; Pivotal, Cournot, and SFE workloads are identical across all engines.
+> - **Stata run cap & clock resolution:** `stata_mm4` capped `scale.csv` from 3 warm runs to **1 run** (`scale_total_ms = 26375`) to stay inside its 60 s timeout. StataNow 19.5 SE reports integer-millisecond clock resolution, so sub-millisecond SFE solves register as `0.0` ms (`*`).
 
-| Engine (`results.json` key) | Host | Threads | Runs | BBW MC Draws | I/O (ms) | Median Total (ms) | BBW (ms) | Pivotal (ms) | Cournot (ms) | SFE (ms) | Peak RSS (MiB) |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
-| Rust `powermkt` (`rust_ms5`) | `ms5` | 18 | 3 | 100 | 6.23 | **769.04** | 766.43 | 1.81 | 0.62 | 0.011 | N/A |
-| Rust `powermkt` (`rust_m5`) | `m5` | 10 | 3 | 100 | 12.70 | **2,029.31** | 2,025.57 | 2.98 | 0.74 | 0.013 | N/A |
-| Rust `powermkt` (`rust_m4`) | `m4` | 10 | 3 | 100 | 6.96 | **2,169.45** | 2,165.51 | 3.30 | 0.81 | 0.010 | N/A |
-| Rust `powermkt` (`rust_mm4`) | `mm4` | 10 | 3 | 100 | 15.32 | **2,492.94** | 2,478.80 | 10.50 | 1.53 | 0.020 | N/A |
-| Python 3.12.13 / NumPy 2.6.0 (`python_m4`) | `m4` | — | 3 | 30 | 23.08 | 3,332.53 | 3,239.34 | 12.86 | 79.28 | 0.319 | 114.91 |
-| Python 3.12.3 / NumPy 2.6.0 (`python_b2`) | `b2` | — | 3 | 30 | 46.93 | 3,547.14 | 3,376.56 | 21.26 | 148.48 | 0.655 | 113.06 |
-| R 4.6.2 (`r_m5`) | `m5` | — | 3 | 30 | 19.00 | 7,638.00 | 7,547.00 | 23.00 | 68.00 | 0.00* | N/A |
-| StataNow 19.5 SE (`stata_mm4`) | `mm4` | — | 1† | 30 | 178.00 | 26,533.00 | 26,311.00 | 165.00 | 57.00 | 0.00* | N/A |
-| Rust (`rust_b2`, `rust_parity`) | `b2` | — | — | — | — | `null` (see Table 2) | — | — | — | — | — |
+| Engine (`results.json` key) | Host | Threads | Runs | BBW MC Draws | I/O (ms) | Median Total (ms) | 1-Thread (ms) | Multi-Core Scaling | BBW (ms) | Pivotal (ms) | Cournot (ms) | SFE (ms) | Peak RSS (MiB) |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| Rust `powermkt` (`rust_ms5`) | `ms5` | 18 | 3 | 100 | 6.49 | **73.54** | 640.81 | **8.71×** | 70.69 | 1.24 | 0.69 | 0.010 | N/A |
+| Rust `powermkt` (`rust_m4`) | `m4` | 10 | 3 | 100 | 7.55 | **172.88** | 824.58 | **4.77×** | 170.32 | 1.74 | 0.72 | 0.013 | N/A |
+| Rust `powermkt` (`rust_mm4`) | `mm4` | 10 | 3 | 100 | 9.05 | **173.50** | 774.70 | **4.47×** | 169.38 | 2.73 | 1.53 | 0.021 | N/A |
+| Python 3.12.3 / NumPy 2.6.0 (`python_b2`) | `b2` | — | 3 | 30 | 59.55 | 3,872.86 | — | — | 3,695.16 | 22.17 | 155.83 | 0.696 | 113.79 |
+| Python 3.12.13 / NumPy 2.6.0 (`python_m4`) | `m4` | — | 3 | 30 | 41.89 | 4,551.14 | — | — | 4,441.94 | 15.76 | 101.45 | 0.501 | 126.70 |
+| StataNow 19.5 SE (`stata_mm4`) | `mm4` | — | 1† | 30 | N/A | 25,939 | — | — | 25,713 | 171 | 55 | 0.0* | N/A |
+| `rust_b2`, `rust_parity`, `rust_m5`, `r_m5` | `b2` / `m5` | — | — | — | — | `null` | — | — | — | — | — | — | — |
 
-**Same-host raw wall-clock ratios in `results.json`** (note: Rust ran 100 BBW draws vs 30 for Python/R/Stata; Pivotal, Cournot, and SFE workloads are identical):
-- **`m4` (`rust_m4` vs `python_m4`):** `2,169.45 ms` vs `3,332.53 ms` (**1.54×** raw total); identical-workload components: Pivotal **3.90×**, Cournot **97.41×**, SFE **32.99×**.
-- **`m5` (`rust_m5` vs `r_m5`):** `2,029.31 ms` vs `7,638.00 ms` (**3.76×** raw total); identical-workload components: Pivotal **7.73×**, Cournot **91.81×**.
-- **`mm4` (`rust_mm4` vs `stata_mm4`):** `2,492.94 ms` vs `26,533.00 ms` (**10.64×** raw total); identical-workload components: Pivotal **15.72×**, Cournot **37.36×**.
+Exact unrounded values in `benchmarks/results.json`: `rust_ms5` `73.53750000000001 ms` (`cold_ms = 73.673042`, `1t = 640.814667`, `speedup_vs_1t = 8.714120917899029`); `rust_m4` `172.8825 ms` (`cold_ms = 165.626875`, `1t = 824.5757500000001`, `speedup_vs_1t = 4.769573265078884`); `rust_mm4` `173.497792 ms` (`cold_ms = 199.497917`, `1t = 774.703291`, `speedup_vs_1t = 4.46520547650543`); `python_b2` `3872.855479014106 ms` (`peak_rss_mb = 113.7890625`); `python_m4` `4551.141915959306 ms` (`peak_rss_mb = 126.703125`); `stata_mm4` `25939 ms`.
 
-On **`parity.csv`** (50 units × 168 hrs, 30 BBW draws, 200 bootstrap, 3 warm runs), non-Rust medians in `results.json` are: `python_m4` `13.06 ms`, `python_b2` `25.61 ms`, `r_m5` `24.00 ms`, `stata_mm4` `53.00 ms`.
+**Same-host raw wall-clock ratios computed directly from `benchmarks/results.json`** (Rust ran 100 BBW draws vs 30 for Python/Stata; Pivotal, Cournot, and SFE workloads are identical):
+- **`m4` (`rust_m4` vs `python_m4`):** `172.8825 ms` vs `4,551.1419 ms` (**26.33×** raw total); identical-workload components: Pivotal **9.06×** (`15.7642` / `1.7403`), Cournot **141.12×** (`101.4535` / `0.7189`), SFE **39.94×** (`0.5010` / `0.0125`).
+- **`mm4` (`rust_mm4` vs `stata_mm4`):** `173.4978 ms` vs `25,939 ms` (**149.51×** raw total); identical-workload components: Pivotal **62.66×** (`171` / `2.7288`), Cournot **35.88×** (`55` / `1.5328`).
 
-**Cross-host determinism verified in `results.json`:** `rust_ms5` (18 threads), `rust_m5` (10 threads), `rust_m4` (10 threads), and `rust_mm4` (10 threads) agree identically on every reported digit:
+On **`parity.csv`** (50 units × 168 hrs, 30 BBW draws, 200 bootstrap, 3 warm runs), non-Rust medians in `benchmarks/results.json` are: `python_m4` `21.6325 ms` (`io_ms = 1.8996`, `peak_rss_mb = 95.3438`), `python_b2` `45.5036 ms` (`io_ms = 2.3311`, `peak_rss_mb = 99.4844`), `stata_mm4` `32 ms` (bench) / `157 ms` (`parity_ms`).
+
+**Cross-host determinism verified in `benchmarks/results.json`:** `rust_ms5` (18 threads), `rust_m4` (10 threads), and `rust_mm4` (10 threads) agree identically to the last digit on every reported estimate:
+- `weighted_observed_price = 61.67764670317771`
 - `weighted_competitive_price = 56.64330177333436`
+- `total_oligopoly_rent = 10511593311.750238`
 - `bbw_weighted_lerner_index = 0.08162349244728842`
-- `cournot_hub_price = 47.54012361335647`
-- `cournot_kkt_residual = 4.689582056016661e-13`
+- `bbw_decomposition_residual = 1.52587890625e-05` (`~1.18e-16` relative to `$128.78B` expenditure)
+- `mean_market_rsi = 1.5125129060075007`, `share_hours_rsi_below_1 = 0.019634703196347032`, `capacity_hhi = 96.36121400483208`
+- `cournot_hub_price = 47.54012361335647`, `cournot_weighted_lerner_index = 0.3227702136262702`, `cournot_kkt_residual = 4.689582056016661e-13`
 - `sfe_ode_max_foc_residual = 2.2737367544323206e-13`
 
-### 2. Same-Host Matched-Workload Comparison (`benchmarks/parity_summary.json`)
+### 2. Same-Host Matched-Workload Comparison (`benchmarks/parity_summary.json`, host `b2`)
 
-Host: **`b2`** (AMD Ryzen 7 6800H, 16 threads, x86_64 Linux). Identical workload on both engines: **30 BBW MC draws, 200 circular 24-hour block bootstraps, 3 warm runs**.
+Host: **`b2`** (x86_64 Linux, 16 threads). Identical workload on both engines: **30 BBW MC draws, 200 circular 24-hour block bootstraps, 3 warm runs**.
 
 | Dataset | Metric | Rust (`powermkt`, 16 thr) | Python 3.12.3 / NumPy 2.6.0 | Speedup |
 |---|---|---:|---:|---:|
-| `parity.csv` (50 × 168) | Median Total (ms) | **1.754** (cold 2.701, I/O 0.392) | 25.985 | **14.81×** |
-| `parity.csv` (50 × 168) | BBW / Pivotal / Cournot / SFE (ms) | 1.111 / 0.603 / 0.029 / 0.011 | 15.120 / 7.632 / 2.560 / 0.632 | **13.61× / 12.67× / 87.22× / 58.12×** |
-| `parity.csv` (50 × 168) | Peak RSS (MiB) | **14.99** | 99.75 | **6.65× less RAM** |
-| `scale.csv` (1,500 × 8,760) | Median Total (ms) | **709.610** (cold 725.694, I/O 16.023) | 3,611.622 | **5.09×** |
-| `scale.csv` (1,500 × 8,760) | BBW / Pivotal / Cournot / SFE (ms) | 704.196 / 4.439 / 1.056 / 0.016 | 3,443.709 / 21.235 / 148.326 / 0.646 | **4.89× / 4.78× / 140.48× / 41.57×** |
-| `scale.csv` (1,500 × 8,760) | Peak RSS (MiB) | **18.43** | 114.07 | **6.19× less RAM** |
+| `parity.csv` (50 × 168) | Median Total (ms) | **9.923** (cold `17.211`, I/O `3.638`) | 31.381 | **3.16×** |
+| `parity.csv` (50 × 168) | BBW / Pivotal / Cournot / SFE (ms) | 6.410 / 3.368 / 0.100 / 0.038 | 18.791 / 8.808 / 2.945 / 0.857 | **2.93× / 2.61× / 29.47× / 22.33×** |
+| `parity.csv` (50 × 168) | Peak RSS (MiB) | **15.125** | 109.055 | **7.21× less RAM** |
+| `scale.csv` (1,500 × 8,760) | Median Total (ms) | **68.060** (cold `145.851`, I/O `44.304`) | 5,382.904 | **79.09×** |
+| `scale.csv` (1,500 × 8,760) | BBW / Pivotal / Cournot / SFE (ms) | 63.944 / 2.902 / 1.231 / 0.017 | 5,191.332 / 24.208 / 166.143 / 0.968 | **81.19× / 8.34× / 134.93× / 57.04×** |
+| `scale.csv` (1,500 × 8,760) | Peak RSS (MiB) | **21.094** | 118.703 | **5.63× less RAM** |
 
 ---
 
 ## Mathematical Formulation & Implemented Estimators
 
-Full derivations, edge-case conventions, and algorithmic complexities are documented in [`docs/MATH_SPEC.md`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/docs/MATH_SPEC.md).
+Full derivations, edge-case conventions, and algorithmic complexities are documented in [`docs/MATH_SPEC.md`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/docs/MATH_SPEC.md), and an applied econometric guide with Monte Carlo coverage studies lives in [`docs/PHD_GUIDE.md`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/docs/PHD_GUIDE.md).
 
 ### 1. BBW (2002) Competitive Benchmark & Markup Decomposition (`powermkt_core::bbw`)
 
@@ -145,7 +146,7 @@ $$r_{\text{KKT}} = \max_{1 \le k \le n} \bigl|\min(z_k,\, (M\mathbf{z} + \mathbf
 
 ## Empirical Data Provenance
 
-Generator fleets in `benchmarks/data/` are constructed from real public US EIA microdata via `benchmarks/generate_data.py` (seed = 42; generated CSVs are gitignored). Full schema and join logic are documented in [`docs/DATA_PROVENANCE.md`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/docs/DATA_PROVENANCE.md).
+Generator fleets in `benchmarks/data/` are constructed from real public US EIA microdata via [`benchmarks/generate_data.py`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/generate_data.py) (seed = 42; generated CSVs are gitignored). Full schema and join logic are documented in [`docs/DATA_PROVENANCE.md`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/docs/DATA_PROVENANCE.md).
 
 | File | Real EIA Fleet Slice | Units | Firms | Must-Take | Total / Dispatchable MW | Hours | Size |
 |---|---|---:|---:|---:|---:|---:|---:|
@@ -179,6 +180,9 @@ cargo build --release
 # Cold + warm multi-run timing benchmark (match Python/R/Stata with --draws 30)
 ./target/release/powermkt bench --input benchmarks/data/scale.csv --draws 30 --runs 3 --threads 0 --output out/bench.json
 
+# Multi-threaded scaling benchmark (1, 2, 4, 8 threads) -> JSON
+./target/release/powermkt scaling --input benchmarks/data/scale.csv --draws 30 --runs 3 --output out/scaling.json
+
 # Domain subcommands & raw EIA Form 860/923 CSV ingestion
 ./target/release/powermkt bbw --eia860 path/to/eia860.csv --eia923 path/to/eia923.csv --state TX --max-units 50
 ./target/release/powermkt pivotal --input benchmarks/data/scale.csv --threads 0
@@ -187,7 +191,7 @@ cargo build --release
 ./target/release/powermkt info
 ```
 
-### Rust Library API
+### Rust Library API & Worked PhD Replication
 
 ```rust
 use std::path::Path;
@@ -247,15 +251,21 @@ fn main() -> powermkt_core::Result<()> {
 }
 ```
 
+Run the full worked PhD Monte Carlo finite-sample size/power study and policy counterfactual suite ([`examples/phd_replication.rs`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/examples/phd_replication.rs)):
+
+```bash
+cargo run --release --example phd_replication
+```
+
 ---
 
 ## Python, R & Stata Wrappers (Zero Extra Crates)
 
-Economics and finance researchers can call the compiled `powermkt` (`powermkt-cli`) binary directly from **Python**, **R**, or **Stata** with zero extra Rust crates or native FFI toolchains. Build once with `cargo build --release` (all three wrappers auto-discover `POWERMKT_BIN`, `$CARGO_TARGET_DIR/{release,debug}/powermkt`, `target/{release,debug}/powermkt`, or `PATH`).
+Researchers can call the compiled `powermkt` binary directly from **Python**, **R**, or **Stata** with zero extra Rust crates or native FFI toolchains. Build once with `cargo build --release` (all three wrappers auto-discover `POWERMKT_BIN`, `$CARGO_TARGET_DIR/{release,debug}/powermkt`, `target/{release,debug}/powermkt`, or `PATH`).
 
-### Python ([`wrappers/python/powermkt_py.py`](wrappers/python/powermkt_py.py))
+### Python ([`wrappers/python/powermkt_py.py`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/wrappers/python/powermkt_py.py))
 
-Marshals CSV paths, `pandas.DataFrame` / `polars.DataFrame`, column dicts, row-dict lists, or structured NumPy arrays automatically via temporary CSV/JSON files and returns IEEE-754 `numpy.ndarray` (`dtype=np.float64`) arrays for every numeric vector (`linear_slopes`, `decomposition_array`, `rsi_quantiles_array`, `hourly_competitive_prices_full`, `cournot_firm_quantities_mw`, `warm_runs_ms`).
+Marshals CSV paths, `pandas.DataFrame` / `polars.DataFrame`, column dicts, row-dict lists, or structured NumPy arrays automatically via temporary CSV/JSON files and returns IEEE-754 `numpy.ndarray` (`dtype=np.float64`) arrays for numeric vectors.
 
 ```python
 import sys
@@ -265,52 +275,33 @@ import powermkt_py as pm
 res = pm.estimate("benchmarks/data/parity.csv", draws=30, bootstrap=200, elasticity=-0.2)
 print(res["bbw"]["weighted_lerner_index"], res["bbw_decomposition_array"])
 
-# Individual models accept DataFrames, dicts, or CSV paths directly:
 sfe = pm.sfe(cost_slopes=[0.02, 0.05, 0.10], demand_slope=8.0)  # sfe["linear_slopes"] -> np.ndarray
 par = pm.parity("benchmarks/data/parity.csv")                     # par["hourly_competitive_prices_full"] -> np.ndarray
 ```
 
-Run the built-in doctests and live example:
+### R ([`wrappers/r/powermkt.R`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/wrappers/r/powermkt.R))
 
-```bash
-python3 -m doctest -v wrappers/python/powermkt_py.py
-python3 wrappers/python/powermkt_py.py
-```
-
-### R ([`wrappers/r/powermkt.R`](wrappers/r/powermkt.R))
-
-Marshals `data.frame` / `data.table` inputs using `data.table::fwrite` (or passes CSV paths straight through), parses the CLI JSON output (`jsonlite` if installed, else built-in base-R RFC-8259 parser), and returns tidy R lists and `data.frame` tables.
+Marshals `data.frame` / `data.table` inputs using `data.table::fwrite` (or passes CSV paths directly), parses CLI JSON (`jsonlite` if installed, else built-in base-R RFC-8259 parser), and returns tidy R lists and `data.frame` tables.
 
 ```r
 source("wrappers/r/powermkt.R")
 
 res <- powermkt_estimate("benchmarks/data/parity.csv", draws = 30L, bootstrap = 200L, elasticity = -0.2)
-print(res)
 res$bbw_decomposition   # 4-row data.frame: production_cost, inframarginal_rent, scarcity_rent, oligopoly_rent
-res$rsi_quantiles       # 9-row data.frame: p01..p99
+res$rsi_quantiles       # 9-row data.frame: p01..p99 (Hyndman-Fan Type 7)
 res$sfe_slopes          # firm supply slopes data.frame
-
-# Domain wrappers and top-level dispatcher:
-bbw_out <- powermkt_bbw(fleet_df, hours_df, draws = 30L, elasticity = -0.2)
-sfe_out <- powermkt("sfe", cost_slopes = c(0.02, 0.05, 0.10), demand_slope = 8.0)
 ```
 
-### Stata ([`wrappers/stata/powermkt.ado`](wrappers/stata/powermkt.ado))
+### Stata ([`wrappers/stata/powermkt.ado`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/wrappers/stata/powermkt.ado))
 
-Wraps `powermkt` via `tempfile` CSV export (`export delimited`) + `shell`, parses JSON in built-in Mata (zero SSC packages), posts exact 1×1 `e(b)` / `e(V)` for BBW Lerner inference (`estimate`/`bbw`), and stores all scalars and `sfe_slopes` matrix into both `e()` and `r()`.
+Wraps `powermkt` via `tempfile` CSV export + `shell`, parses JSON in built-in Mata (zero SSC packages), posts 1×1 `e(b)` / `e(V)` for BBW Lerner inference, and stores all scalars and `sfe_slopes` matrix into `e()` and `r()`.
 
 ```stata
 adopath ++ "wrappers/stata"
 
-* Run directly on a CSV file:
 powermkt estimate using "benchmarks/data/parity.csv", draws(30) bootstrap(200) elasticity(-0.2)
-ereturn list
-return list
 display "BBW Lerner = " %6.4f e(bbw_lerner) " (HAC SE = " %6.4f e(bbw_lerner_hac_se) ")"
 
-* Or run directly on the dataset currently in memory:
-import delimited "benchmarks/data/parity.csv", clear
-powermkt bbw, draws(30) bootstrap(200) elasticity(-0.2)
 powermkt sfe, costslopes("0.02,0.05,0.10") slope(8.0)
 matrix list e(sfe_slopes)
 ```
@@ -319,18 +310,18 @@ matrix list e(sfe_slopes)
 
 ## Numerical Parity & Verification
 
-Cross-engine parity is checked across **175 fields** (competitive clearing prices, BBW rents & DWL, HAC/CR1 inference, PSI/RSI/TPS/HHI, Sheffrin OLS, Lerner indices, single-node Cournot, 3-bus POOLCO/DC-OPF/Bilateral LCPs, and asymmetric SFE ODE) at target tolerance **`1e-9`** (`overall_pass = true` in [`benchmarks/parity_summary.json`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/parity_summary.json)).
+Cross-engine parity is verified across **175 fields** (competitive clearing prices, BBW rents & DWL, HAC/CR1 inference, PSI/RSI/TPS/HHI, Sheffrin OLS, Lerner indices, single-node Cournot, 3-bus POOLCO/DC-OPF/Bilateral LCPs, and asymmetric SFE ODE) at target tolerance **`1e-9`** (`overall_pass = true` in [`benchmarks/parity_summary.json`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/parity_summary.json); R and StataNow parity fields are cross-checked against [`benchmarks/r_results.json`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/r_results.json) and [`benchmarks/stata_results.json`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/benchmarks/stata_results.json)).
 
-| Comparison | Dataset | Fields | Max Rel Diff | Max Unit-Scale Abs Diff | Competitive Prices Abs | RSI/HHI Abs | Lerner Abs | Tail P-Val Rel | Cournot KKT | Status |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|
-| Rust vs Python 3.12.3 | `parity.csv` | 175 | `8.29e-13` | `9.41e-11` | `1.42e-14` | `2.97e-12` | `4.77e-15` | `6.42e-14` | `3.41e-13` | **PASS** |
-| Rust vs Python 3.12.3 | `scale.csv` | 175 | `8.29e-13` | `9.41e-11` | `2.13e-14` | `9.09e-13` | `4.77e-15` | `1.03e-12` | `4.90e-13` | **PASS** |
-| Rust vs R 4.6.2 | `parity.csv` | 175 | `5.09e-13` | `9.41e-11` | `5.68e-14` | `2.64e-12` | `4.83e-15` | `3.63e-14` | `3.41e-13` | **PASS** |
-| Rust vs R 4.6.2 | `scale.csv` | 175 | `5.09e-13` | `9.41e-11` | `3.13e-13` | `9.09e-13` | `4.83e-15` | `6.82e-13` | `4.90e-13` | **PASS** |
-| Rust vs StataNow 19.5 SE | `parity.csv` | 175 | `5.06e-14` | `9.39e-11` | `0.00e+00` | `9.09e-13` | `4.77e-15` | `2.52e-14` | `3.41e-13` | **PASS** |
-| Rust vs StataNow 19.5 SE | `scale.csv` | 175 | `6.55e-14` | `9.39e-11` | `0.00e+00` | `9.09e-13` | `4.77e-15` | `1.14e-12` | `4.90e-13` | **PASS** |
+| Comparison | Dataset | Fields | Max Rel Diff | Max Abs Diff (All Fields) | Competitive Prices Abs | RSI/HHI Abs | Lerner Abs | SFE ODE Abs | Tail P-Val Rel | Cournot KKT | Status |
+|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|---|
+| Rust vs Python 3.12.3 | `parity.csv` | 175 | `8.29e-13` | `1.49e-08` | `1.42e-14` | `2.97e-12` | `4.77e-15` | `9.41e-11` | `6.42e-14` | `3.41e-13` | **PASS** |
+| Rust vs Python 3.12.3 | `scale.csv` | 175 | `8.29e-13` | `4.58e-05` | `2.13e-14` | `9.09e-13` | `4.77e-15` | `9.41e-11` | `1.03e-12` | `4.90e-13` | **PASS** |
+| Rust vs R 4.6.2 | `parity.csv` | 175 | `5.09e-13` | `4.47e-08` | `5.68e-14` | `2.64e-12` | `4.83e-15` | `9.41e-11` | `3.63e-14` | `3.41e-13` | **PASS** |
+| Rust vs R 4.6.2 | `scale.csv` | 175 | `5.09e-13` | `6.56e-04` | `3.13e-13` | `9.09e-13` | `4.83e-15` | `9.41e-11` | `6.82e-13` | `4.90e-13` | **PASS** |
+| Rust vs StataNow 19.5 SE | `parity.csv` | 175 | `5.06e-14` | `1.49e-08` | `0.00e+00` | `9.09e-13` | `4.77e-15` | `9.39e-11` | `2.52e-14` | `3.41e-13` | **PASS** |
+| Rust vs StataNow 19.5 SE | `scale.csv` | 175 | `6.55e-14` | `4.58e-05` | `0.00e+00` | `9.09e-13` | `4.77e-15` | `9.39e-11` | `1.14e-12` | `4.90e-13` | **PASS** |
 
-*Floating-point ULP note:* On `scale.csv`, total annual wholesale expenditure is `$128.78B` (`~1.29e11`), where 1 IEEE-754 `f64` ULP is `1.53e-5`. Consequently, raw `max_abs_diff` on multi-billion-dollar totals is `4.58e-5` (vs Python and StataNow, `bbw_efor_derated.total_production_cost`) and `6.56e-4` (vs R, `bbw_full_capacity.total_production_cost`)—relative error `<= 6.55e-14` (within 1–3 ULPs). Every unit-scale quantity passes strict absolute tolerance `<= 1e-9`, and Rust's BBW expenditure decomposition residual is `0.0` on both datasets.
+*Floating-point ULP note:* On `scale.csv`, total annual wholesale expenditure is `$128.78B` (`~1.29e11`), where 1 IEEE-754 `f64` ULP is `1.53e-5`. Raw `max_abs_diff` on multi-billion-dollar aggregate totals is `4.57763671875e-05` (vs Python and StataNow, `bbw_efor_derated.total_production_cost`) and `0.0006561279296875` (vs R, `bbw_full_capacity.total_production_cost`)—relative error `<= 6.55e-14` (within 1–3 ULPs). Every unit-scale quantity passes strict absolute tolerance `<= 1e-9`, and Rust's deterministic BBW expenditure decomposition residual is `0` on both datasets.
 
 ### Running Local Verification (Zero Hosted CI)
 
@@ -358,9 +349,9 @@ See [`docs/AUDIT_REPORT.md`](file:///tmp/rust-econ-fleet/repos/powermkt-rs/docs/
 
 ## Honest Limitations & Engineering Notes
 
-- **Where Rust wins most vs where NumPy narrows the gap:** Rust delivers its largest gains on sequential/iterative numerical kernels—Cournot water-filling IBR (**87.22×–140.48×** vs Python), asymmetric SFE RK45(4) ODE (**41.57×–58.12×** vs Python), and pivotal/TPS screens (**4.78×–12.67×** vs Python)—plus **6.19×–6.65×** lower peak RSS. On 30-draw `scale.csv` BBW Monte Carlo, vectorized NumPy narrows the gap to **4.89×** (`704.20 ms` vs `3,443.71 ms`).
-- **Single-core vs multi-core scaling:** `std::thread::scope` scales BBW MC and circular block bootstrap cleanly across cores (`769.04 ms` on 18-thread `ms5` vs `2,029.31–2,492.94 ms` on 10-thread hosts at 100 draws). On tiny datasets (`parity.csv`, `1.754 ms` total), thread-spawn and I/O overhead dominate over compute.
-- **Benchmark capture caveats:** `results.json` left `rust_b2` and `rust_parity` as `null` (covered on the same host by `parity_summary.json`), executed 100 BBW draws on Rust vs 30 on Python/R/Stata, capped `stata_mm4` `scale.csv` at 1 run, and reflects 1 ms clock granularity in R and StataNow.
+- **Where Rust wins most:** The largest relative speedups occur on iterative/sequential equilibrium kernels and large-scale simulation sweeps—Cournot water-filling IBR (**134.93×–141.12×** vs Python on `scale.csv`), asymmetric SFE RK45(4) ODE (**39.94×–57.04×** vs Python), 30-draw `scale.csv` BBW Monte Carlo + bootstrap (**81.19×** vs Python on `b2`), and pivotal/TPS screens (**8.34×–9.06×** vs Python on `scale.csv`)—while using **5.63×–7.21×** less peak RSS.
+- **Single-core vs multi-core scaling:** On `scale.csv` (1,500 units × 8,760 hrs, 100 BBW draws, 200 bootstraps), `std::thread::scope` scales from `640.81 ms` (1 thread) to `73.54 ms` (**8.71×**) on 18-thread `ms5`, from `824.58 ms` to `172.88 ms` (**4.77×**) on 10-thread `m4`, and from `774.70 ms` to `173.50 ms` (**4.47×**) on 10-thread `mm4`. On small datasets (`parity.csv`, `9.92 ms` total), thread-pool coordination and CSV I/O (`3.64 ms`) reduce total speedup over Python to **3.16×**.
+- **Benchmark capture caveats in `results.json`:** `rust_b2`, `rust_parity`, `rust_m5`, and `r_m5` are `null` (`r_rc = -1` from rsync failure on `m5`), Rust fleet runs used 100 BBW draws vs 30 for Python/Stata, `stata_mm4` capped `scale.csv` at 1 run to avoid its 60 s timeout, and StataNow reports 1 ms clock granularity.
 - **Economic & modeling boundaries:** The DC-OPF network uses linearized lossless power flow and omits AC reactive power, voltage constraints, and inter-temporal unit-commitment ramping/start-up costs. `LcpLemke` scales as $O(n^3)$ and is intended for moderate networks ($n \le 600$); use `IterativeBestResponse` or `ProjectedGaussSeidel` for 1,500-unit fleets. The SFE ODE solver halts cleanly with `TrajectoryTermination::HitCompetitiveBoundary` when $p - C_i'(S_i) \le \epsilon_{\text{sing}}$ and flags `is_monotone = false` if a schedule violates the Klemperer-Meyer second-order condition.
 
 ---
@@ -382,7 +373,8 @@ powermkt-rs/
 │   ├── python/powermkt_py.py   # Python + NumPy wrapper with runnable doctests
 │   ├── r/powermkt.R            # R + data.table::fwrite tidy list/data.frame wrapper
 │   └── stata/powermkt.ado      # Stata .ado + Mata JSON wrapper -> e() & r() scalars
-├── docs/                       # MATH_SPEC.md, DATA_PROVENANCE.md, AUDIT_REPORT.md
+├── examples/                   # phd_replication.rs (Monte Carlo size/power & policy suite)
+├── docs/                       # MATH_SPEC.md, DATA_PROVENANCE.md, AUDIT_REPORT.md, PHD_GUIDE.md
 └── scripts/verify.sh           # 4-gate local CI script
 ```
 

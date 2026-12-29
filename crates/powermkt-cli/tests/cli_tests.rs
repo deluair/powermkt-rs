@@ -177,6 +177,8 @@ fn cli_estimate_parity_and_bench_commands_end_to_end() {
     assert!(bench_json.contains("\"command\": \"bench\""));
     assert!(bench_json.contains("\"cold_ms\""));
     assert!(bench_json.contains("\"median_ms\""));
+    assert!(bench_json.contains("\"scale_ms_median\""));
+    assert!(bench_json.contains("\"threads_scaling\""));
     assert!(bench_json.contains("\"warm_runs_ms\""));
 
     let _ = fs::remove_file(&fleet_csv);

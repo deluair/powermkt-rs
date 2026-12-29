@@ -294,8 +294,22 @@ struct SortedStack {
     capacity_mw: Vec<f64>,
     derated_mw: Vec<f64>,
     avail_prob: Vec<f64>,
+    avail_thresh: Vec<u64>,
+    /// Pre-shifted thresholds `avail_thresh[i] << 11` for strict probabilities `0 < p < 1`,
+    /// enabling shift-free `(r < ts)` / `(r >= ts)` comparisons in hot MC loops.
+    avail_thresh_shifted: Vec<u64>,
     c1: Vec<f64>,
+    unit_cost: Vec<f64>,
     c2: Vec<f64>,
+    /// Cumulative full-capacity sum `prefix_full_cap[i] = sum_{j < i} capacity_mw[j]` (len `n + 1`),
+    /// used to prove block-level non-crossing for branchless 4-draw Monte Carlo fast-forwarding.
+    prefix_full_cap: Vec<f64>,
+    /// Cumulative full-capacity cost `prefix_full_cost[i] = sum_{j < i} unit_cost[j]` (len `n + 1`),
+    /// enabling outage-complement subtraction in pre-clearing Monte Carlo regions.
+    prefix_full_cost: Vec<f64>,
+    all_strict_prob: bool,
+    /// `true` when average unit availability is `>= 0.5` so outages are the sparse minority.
+    use_outage_complement: bool,
 }
 
 impl SortedStack {
@@ -304,8 +318,15 @@ impl SortedStack {
             capacity_mw: Vec::with_capacity(n),
             derated_mw: Vec::with_capacity(n),
             avail_prob: Vec::with_capacity(n),
+            avail_thresh: Vec::with_capacity(n),
+            avail_thresh_shifted: Vec::with_capacity(n),
             c1: Vec::with_capacity(n),
+            unit_cost: Vec::with_capacity(n),
             c2: Vec::with_capacity(n),
+            prefix_full_cap: Vec::with_capacity(n + 1),
+            prefix_full_cost: Vec::with_capacity(n + 1),
+            all_strict_prob: true,
+            use_outage_complement: false,
         }
     }
 
@@ -318,8 +339,15 @@ impl SortedStack {
         self.capacity_mw.clear();
         self.derated_mw.clear();
         self.avail_prob.clear();
+        self.avail_thresh.clear();
+        self.avail_thresh_shifted.clear();
         self.c1.clear();
+        self.unit_cost.clear();
         self.c2.clear();
+        self.prefix_full_cap.clear();
+        self.prefix_full_cost.clear();
+        self.all_strict_prob = true;
+        self.use_outage_complement = false;
     }
 }
 
@@ -560,6 +588,15 @@ struct BbwWorkspace {
     avail_caps: Vec<f64>,
     sort_pairs: Vec<(f64, usize)>,
     custom_stack: SortedStack,
+    cum_cap: Vec<f64>,
+    cum_cost: Vec<f64>,
+    draw_cap: Vec<f64>,
+    draw_c1: Vec<f64>,
+    /// Cached `c1[i].powf(cached_eps)` for the base stack (`default_costs == true`) so elastic
+    /// Monte Carlo draws avoid repeating `powf()` calls per unit.
+    cached_eps: Option<f64>,
+    base_c1_pow_eps: Vec<f64>,
+    custom_c1_pow_eps: Vec<f64>,
     events: Vec<BreakpointEvent>,
     segments: Vec<SupplySegment>,
     tied_step_units: Vec<usize>,
@@ -571,9 +608,38 @@ impl BbwWorkspace {
             avail_caps: vec![0.0_f64; n_units],
             sort_pairs: Vec::with_capacity(n_units),
             custom_stack: SortedStack::with_capacity(n_units),
+            cum_cap: Vec::with_capacity(n_units),
+            cum_cost: Vec::with_capacity(n_units),
+            draw_cap: Vec::with_capacity(n_units),
+            draw_c1: Vec::with_capacity(n_units),
+            cached_eps: None,
+            base_c1_pow_eps: Vec::with_capacity(n_units),
+            custom_c1_pow_eps: Vec::with_capacity(n_units),
             events: Vec::with_capacity(n_units * 2),
             segments: Vec::with_capacity(n_units * 2),
             tied_step_units: Vec::with_capacity(n_units),
+        }
+    }
+
+    #[inline]
+    fn ensure_base_c1_pow_eps(&mut self, base_stack: &SortedStack, eps: f64) {
+        if self.cached_eps == Some(eps) && self.base_c1_pow_eps.len() == base_stack.len() {
+            return;
+        }
+        self.base_c1_pow_eps.clear();
+        for &c in &base_stack.c1 {
+            self.base_c1_pow_eps
+                .push(if c <= 0.0 { f64::INFINITY } else { c.powf(eps) });
+        }
+        self.cached_eps = Some(eps);
+    }
+
+    #[inline]
+    fn fill_custom_c1_pow_eps(&mut self, eps: f64) {
+        self.custom_c1_pow_eps.clear();
+        for &c in &self.custom_stack.c1 {
+            self.custom_c1_pow_eps
+                .push(if c <= 0.0 { f64::INFINITY } else { c.powf(eps) });
         }
     }
 }
@@ -898,14 +964,38 @@ fn build_sorted_stack_into(
     });
 
     out.clear();
+    const FULL_THRESH: u64 = 1u64 << 53;
+    let mut full_cap_acc = CompensatedSum::new();
+    let mut full_cost_acc = CompensatedSum::new();
+    let mut prob_sum = 0.0_f64;
+    out.prefix_full_cap.push(0.0);
+    out.prefix_full_cost.push(0.0);
     for &(c1_val, local_idx) in sort_pairs.iter() {
         let u = disp_refs[local_idx].1;
+        let p = 1.0 - u.efor;
+        let thresh = Xoshiro256StarStar::bernoulli_u64_threshold(p);
+        let strict = thresh > 0 && thresh < FULL_THRESH;
+        if !strict {
+            out.all_strict_prob = false;
+        }
+        let uc = c1_val * u.capacity_mw;
         out.capacity_mw.push(u.capacity_mw);
         out.derated_mw.push(u.derated_capacity_mw());
-        out.avail_prob.push(1.0 - u.efor);
+        out.avail_prob.push(p);
+        out.avail_thresh.push(thresh);
+        out.avail_thresh_shifted
+            .push(if strict { thresh << 11 } else { 0 });
         out.c1.push(c1_val);
+        out.unit_cost.push(uc);
         out.c2.push(u.marginal_cost_slope);
+        full_cap_acc.add(u.capacity_mw);
+        full_cost_acc.add(uc);
+        prob_sum += p;
+        out.prefix_full_cap.push(full_cap_acc.total());
+        out.prefix_full_cost.push(full_cost_acc.total());
     }
+    out.use_outage_complement =
+        !sort_pairs.is_empty() && prob_sum >= 0.5 * (sort_pairs.len() as f64);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -989,29 +1079,222 @@ fn evaluate_hour(
     let mut dwl_acc = CompensatedSum::new();
     let mut has_elastic = false;
 
-    // Fast path 2: Fused single-pass Monte Carlo step-stack clearing (inelastic) with early exit
-    // and zero avail_caps writes, preserving the exact PRNG sequence and Neumaier precision.
-    if is_step_stack && elasticity.is_none() {
+    // Fast path 2: Fused 4-draw lockstep Monte Carlo step-stack clearing (inelastic & elastic)
+    // using branchless 16-unit block fast-forwarding, precomputed 53-bit Bernoulli thresholds,
+    // and cached `c1^eps` tables (zero per-unit powf calls, zero heap allocations).
+    if is_step_stack {
         if let OutageMode::MonteCarloOutages { num_draws, seed } = config.outage_mode {
             let base_stream = (hour_idx as u64).wrapping_mul(num_draws as u64);
-            for draw_idx in 0..num_draws {
-                let mut rng = Xoshiro256StarStar::from_seed_and_stream(
-                    seed,
-                    base_stream.wrapping_add(draw_idx as u64),
-                );
-                let outcome = clear_step_stack_mc_inelastic(
-                    stack,
-                    &mut rng,
-                    q_res,
-                    price_cap,
-                    config.tie_convention,
-                );
+            let mut record_outcome = |outcome: DrawOutcome| {
                 price_stats.push(outcome.comp_price);
                 pc_acc.add(outcome.prod_cost);
                 ir_acc.add(outcome.inframarginal_rent);
                 sr_acc.add(outcome.scarcity_rent);
                 if outcome.shortage {
                     shortage_count += 1;
+                }
+                if let (Some(ep), Some(eq), Some(dwl)) =
+                    (outcome.elastic_price, outcome.elastic_qty, outcome.dwl)
+                {
+                    ep_acc.add(ep);
+                    eq_acc.add(eq);
+                    dwl_acc.add(dwl);
+                }
+            };
+
+            match elasticity {
+                None => {
+                    let use_batch2 = stack.all_strict_prob
+                        && q_res > 0.0
+                        && config.tie_convention == StackTieConvention::LeftLimit
+                        && stack.len() >= 16;
+                    let mut draw_idx = 0usize;
+                    if use_batch2 {
+                        let tol = 1e-12 * q_res.max(1.0);
+                        let safe_end = compute_inelastic_safe_end(
+                            &stack.prefix_full_cap,
+                            stack.len(),
+                            q_res,
+                            tol,
+                        );
+                        while draw_idx + 2 <= num_draws {
+                            let outcomes = clear_step_stack_mc_inelastic_batch2(
+                                stack,
+                                seed,
+                                base_stream.wrapping_add(draw_idx as u64),
+                                q_res,
+                                price_cap,
+                                safe_end,
+                            );
+                            for outcome in outcomes {
+                                record_outcome(outcome);
+                            }
+                            draw_idx += 2;
+                        }
+                    }
+                    while draw_idx < num_draws {
+                        let mut rng = Xoshiro256StarStar::from_seed_and_stream(
+                            seed,
+                            base_stream.wrapping_add(draw_idx as u64),
+                        );
+                        let outcome = clear_step_stack_mc_inelastic(
+                            stack,
+                            &mut rng,
+                            q_res,
+                            price_cap,
+                            config.tie_convention,
+                        );
+                        record_outcome(outcome);
+                        draw_idx += 1;
+                    }
+                }
+                Some(0.0) => {
+                    has_elastic = true;
+                    let use_batch2 = stack.all_strict_prob
+                        && q_res > 0.0
+                        && config.tie_convention == StackTieConvention::LeftLimit
+                        && stack.len() >= 16;
+                    let mut draw_idx = 0usize;
+                    if use_batch2 {
+                        let tol = 1e-12 * q_res.max(1.0);
+                        let safe_end = compute_inelastic_safe_end(
+                            &stack.prefix_full_cap,
+                            stack.len(),
+                            q_res,
+                            tol,
+                        );
+                        while draw_idx + 2 <= num_draws {
+                            let outcomes = clear_step_stack_mc_inelastic_batch2(
+                                stack,
+                                seed,
+                                base_stream.wrapping_add(draw_idx as u64),
+                                q_res,
+                                price_cap,
+                                safe_end,
+                            );
+                            for mut outcome in outcomes {
+                                outcome.elastic_price = Some(outcome.comp_price);
+                                outcome.elastic_qty = Some(q_res);
+                                outcome.dwl = Some(0.0);
+                                record_outcome(outcome);
+                            }
+                            draw_idx += 2;
+                        }
+                    }
+                    while draw_idx < num_draws {
+                        let mut rng = Xoshiro256StarStar::from_seed_and_stream(
+                            seed,
+                            base_stream.wrapping_add(draw_idx as u64),
+                        );
+                        let mut outcome = clear_step_stack_mc_inelastic(
+                            stack,
+                            &mut rng,
+                            q_res,
+                            price_cap,
+                            config.tie_convention,
+                        );
+                        outcome.elastic_price = Some(outcome.comp_price);
+                        outcome.elastic_qty = Some(q_res);
+                        outcome.dwl = Some(0.0);
+                        record_outcome(outcome);
+                        draw_idx += 1;
+                    }
+                }
+                Some(eps) => {
+                    has_elastic = true;
+                    let use_batch2 = stack.all_strict_prob
+                        && q_res > 0.0
+                        && p_obs > 0.0
+                        && config.tie_convention == StackTieConvention::LeftLimit
+                        && stack.len() >= 16;
+                    let mut draw_idx = 0usize;
+                    let mut safe_end = 0usize;
+                    let mut hour_scale = 0.0_f64;
+                    if use_batch2 {
+                        if default_costs {
+                            ws.ensure_base_c1_pow_eps(base_stack, eps);
+                        } else {
+                            ws.fill_custom_c1_pow_eps(eps);
+                        }
+                        let (active_stack, c1_pow_eps): (&SortedStack, &[f64]) = if default_costs {
+                            (base_stack, ws.base_c1_pow_eps.as_slice())
+                        } else {
+                            (&ws.custom_stack, ws.custom_c1_pow_eps.as_slice())
+                        };
+                        hour_scale = q_res * p_obs.powf(-eps);
+                        let tol = 1e-12 * q_res.max(1.0);
+                        safe_end = compute_elastic_safe_end(
+                            &active_stack.prefix_full_cap,
+                            c1_pow_eps,
+                            q_res,
+                            tol,
+                            hour_scale,
+                        );
+                        while draw_idx + 2 <= num_draws {
+                            let outcomes = clear_step_stack_mc_elastic_batch2(
+                                active_stack,
+                                c1_pow_eps,
+                                seed,
+                                base_stream.wrapping_add(draw_idx as u64),
+                                q_res,
+                                p_obs,
+                                price_cap,
+                                eps,
+                                hour_scale,
+                                safe_end,
+                            );
+                            for outcome in outcomes {
+                                record_outcome(outcome);
+                            }
+                            draw_idx += 2;
+                        }
+                    }
+                    let tail_stack: &SortedStack = if default_costs {
+                        base_stack
+                    } else {
+                        &ws.custom_stack
+                    };
+                    if use_batch2 && draw_idx < num_draws {
+                        let c1_pow_eps: &[f64] = if default_costs {
+                            ws.base_c1_pow_eps.as_slice()
+                        } else {
+                            ws.custom_c1_pow_eps.as_slice()
+                        };
+                        while draw_idx < num_draws {
+                            let mut rng = Xoshiro256StarStar::from_seed_and_stream(
+                                seed,
+                                base_stream.wrapping_add(draw_idx as u64),
+                            );
+                            let outcome = clear_step_stack_mc_elastic_single_fast(
+                                tail_stack, c1_pow_eps, &mut rng, q_res, p_obs, price_cap, eps,
+                                hour_scale, safe_end,
+                            );
+                            record_outcome(outcome);
+                            draw_idx += 1;
+                        }
+                    } else {
+                        while draw_idx < num_draws {
+                            let mut rng = Xoshiro256StarStar::from_seed_and_stream(
+                                seed,
+                                base_stream.wrapping_add(draw_idx as u64),
+                            );
+                            let outcome = clear_step_stack_mc_elastic(
+                                tail_stack,
+                                &mut rng,
+                                q_res,
+                                p_obs,
+                                price_cap,
+                                config.tie_convention,
+                                eps,
+                                &mut ws.cum_cap,
+                                &mut ws.cum_cost,
+                                &mut ws.draw_cap,
+                                &mut ws.draw_c1,
+                            );
+                            record_outcome(outcome);
+                            draw_idx += 1;
+                        }
+                    }
                 }
             }
 
@@ -1045,9 +1328,21 @@ fn evaluate_hour(
                 oligopoly_rent,
                 lerner_index,
                 shortage_probability: (shortage_count as f64) * inv_s,
-                elastic_competitive_price: None,
-                elastic_competitive_quantity_mw: None,
-                deadweight_loss: None,
+                elastic_competitive_price: if has_elastic {
+                    Some(ep_acc.total() * inv_s)
+                } else {
+                    None
+                },
+                elastic_competitive_quantity_mw: if has_elastic {
+                    Some(eq_acc.total() * inv_s)
+                } else {
+                    None
+                },
+                deadweight_loss: if has_elastic {
+                    Some(dwl_acc.total() * inv_s)
+                } else {
+                    None
+                },
             });
         }
     }
@@ -1181,14 +1476,21 @@ fn clear_step_stack_mc_inelastic(
     tie_convention: StackTieConvention,
 ) -> DrawOutcome {
     let n = stack.len();
-    let probs = &stack.avail_prob;
+    let thresh = &stack.avail_thresh;
     let caps = &stack.capacity_mw;
     let c1s = &stack.c1;
+    let unit_costs = &stack.unit_cost;
+    let strict = stack.all_strict_prob;
 
     if q_res <= 0.0 {
         let mut comp_price = 0.0_f64;
         for i in 0..n {
-            if rng.bernoulli_fast(probs[i]) {
+            let avail = if strict {
+                rng.bernoulli_strict_threshold(thresh[i])
+            } else {
+                rng.bernoulli_with_threshold(thresh[i])
+            };
+            if avail {
                 comp_price = c1s[i];
                 break;
             }
@@ -1212,7 +1514,12 @@ fn clear_step_stack_mc_inelastic(
     let mut c_max = 0.0_f64;
 
     for idx in 0..n {
-        if !rng.bernoulli_fast(probs[idx]) {
+        let avail = if strict {
+            rng.bernoulli_strict_threshold(thresh[idx])
+        } else {
+            rng.bernoulli_with_threshold(thresh[idx])
+        };
+        if !avail {
             continue;
         }
         let k = caps[idx];
@@ -1231,7 +1538,12 @@ fn clear_step_stack_mc_inelastic(
                 if (next - q_res).abs() <= tol && tie_convention != StackTieConvention::LeftLimit {
                     let mut next_c = None;
                     for j in (idx + 1)..n {
-                        if rng.bernoulli_fast(probs[j]) {
+                        let a_j = if strict {
+                            rng.bernoulli_strict_threshold(thresh[j])
+                        } else {
+                            rng.bernoulli_with_threshold(thresh[j])
+                        };
+                        if a_j {
                             next_c = Some(c1s[j]);
                             break;
                         }
@@ -1261,7 +1573,7 @@ fn clear_step_stack_mc_inelastic(
             };
         } else {
             cum.add(k);
-            cost.add(c * k);
+            cost.add(unit_costs[idx]);
         }
     }
 
@@ -1286,6 +1598,961 @@ fn clear_step_stack_mc_inelastic(
         elastic_qty: None,
         dwl: None,
     }
+}
+
+/// Fused single-pass Monte Carlo clearing for an elastic (`eps < 0`) constant-MC step stack.
+///
+/// Draws availability via precomputed 53-bit integer thresholds, builds cumulative capacity & cost
+/// prefix buffers in pre-allocated workspace scratch (zero heap allocations), clears inelastic
+/// demand in `O(log G)`, and solves elastic equilibrium via galloping binary search starting near
+/// the inelastic marginal unit (~6 `powf` evaluations instead of `O(G)`).
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn clear_step_stack_mc_elastic(
+    stack: &SortedStack,
+    rng: &mut Xoshiro256StarStar,
+    q_res: f64,
+    p_obs: f64,
+    price_cap: f64,
+    tie_convention: StackTieConvention,
+    eps: f64,
+    cum_cap: &mut Vec<f64>,
+    cum_cost: &mut Vec<f64>,
+    draw_cap: &mut Vec<f64>,
+    draw_c1: &mut Vec<f64>,
+) -> DrawOutcome {
+    cum_cap.clear();
+    cum_cost.clear();
+    draw_cap.clear();
+    draw_c1.clear();
+
+    let n = stack.len();
+    let thresh = &stack.avail_thresh;
+    let caps = &stack.capacity_mw;
+    let c1s = &stack.c1;
+    let unit_costs = &stack.unit_cost;
+
+    let mut cap_acc = CompensatedSum::new();
+    let mut cost_acc = CompensatedSum::new();
+
+    if stack.all_strict_prob {
+        for i in 0..n {
+            if rng.bernoulli_strict_threshold(thresh[i]) {
+                let k = caps[i];
+                cap_acc.add(k);
+                cost_acc.add(unit_costs[i]);
+                draw_cap.push(k);
+                draw_c1.push(c1s[i]);
+                cum_cap.push(cap_acc.total());
+                cum_cost.push(cost_acc.total());
+            }
+        }
+    } else {
+        for i in 0..n {
+            if rng.bernoulli_with_threshold(thresh[i]) {
+                let k = caps[i];
+                cap_acc.add(k);
+                cost_acc.add(unit_costs[i]);
+                draw_cap.push(k);
+                draw_c1.push(c1s[i]);
+                cum_cap.push(cap_acc.total());
+                cum_cost.push(cost_acc.total());
+            }
+        }
+    }
+
+    let m = cum_cap.len();
+    let any_avail = m > 0;
+    let k_avail = cap_acc.total();
+    let total_cost = cost_acc.total();
+    let c_min = if any_avail { draw_c1[0] } else { 0.0 };
+    let c_max = if any_avail { draw_c1[m - 1] } else { 0.0 };
+    let c_max_eff = if any_avail { c_max } else { 0.0 };
+
+    // 1. Inelastic clearing in O(log m) via binary search on cum_cap.
+    let (comp_price, prod_cost, shortage, hint_idx) = if q_res <= 0.0 {
+        (c_min, 0.0, false, 0usize)
+    } else if !any_avail || q_res > k_avail + 1e-12 * k_avail.max(1.0) {
+        let p = if any_avail {
+            price_cap.max(c_max)
+        } else {
+            price_cap
+        };
+        (p, total_cost, true, m.saturating_sub(1))
+    } else {
+        let tol = 1e-12 * q_res.max(1.0);
+        let idx = cum_cap.partition_point(|&v| v + tol < q_res).min(m - 1);
+        let prev_cap = if idx == 0 { 0.0 } else { cum_cap[idx - 1] };
+        let prev_cost = if idx == 0 { 0.0 } else { cum_cost[idx - 1] };
+        let dispatch = (q_res - prev_cap).clamp(0.0, draw_cap[idx]);
+        let cost = prev_cost + draw_c1[idx] * dispatch;
+        let next = cum_cap[idx];
+        let p_clear = if (next - q_res).abs() <= tol
+            && tie_convention != StackTieConvention::LeftLimit
+            && idx + 1 < m
+        {
+            let c_left = draw_c1[idx];
+            let c_right = draw_c1[idx + 1];
+            match tie_convention {
+                StackTieConvention::LeftLimit => c_left,
+                StackTieConvention::Midpoint => 0.5 * (c_left + c_right),
+                StackTieConvention::RightLimit => c_right,
+            }
+        } else {
+            draw_c1[idx]
+        };
+        (p_clear, cost, false, idx)
+    };
+
+    let inframarginal_rent = comp_price.min(c_max_eff) * q_res - prod_cost;
+    let scarcity_rent = (comp_price - c_max_eff).max(0.0) * q_res;
+
+    // 2. Elastic equilibrium via galloping binary search starting from `hint_idx`.
+    let (ep, eq, dwl) = if q_res <= 0.0 || p_obs <= 0.0 || k_avail <= 0.0 || m == 0 {
+        (price_cap, 0.0, 0.0)
+    } else {
+        let inv_p_obs = 1.0 / p_obs;
+        let inv_q_res = 1.0 / q_res;
+        let inv_eps = 1.0 / eps;
+        let q_dem = |p: f64| -> f64 {
+            if p <= 0.0 {
+                f64::INFINITY
+            } else {
+                q_res * (p * inv_p_obs).powf(eps)
+            }
+        };
+        let p_inv = |q: f64| -> f64 {
+            if q <= 0.0 {
+                f64::INFINITY
+            } else {
+                p_obs * (q * inv_q_res).powf(inv_eps)
+            }
+        };
+
+        // Find smallest `lo in 0..=m` such that `lo == m || q_dem(draw_c1[lo]) <= cum_cap[lo]`.
+        let mut lo: usize;
+        let mut hi: usize;
+        if q_dem(draw_c1[hint_idx]) > cum_cap[hint_idx] {
+            lo = hint_idx + 1;
+            let mut step = 1usize;
+            hi = (lo + step).min(m);
+            while hi < m && q_dem(draw_c1[hi]) > cum_cap[hi] {
+                lo = hi + 1;
+                step = step.saturating_mul(2);
+                hi = (lo + step).min(m);
+            }
+        } else {
+            hi = hint_idx;
+            let mut step = 1usize;
+            lo = hi.saturating_sub(step);
+            while lo > 0 && q_dem(draw_c1[lo]) <= cum_cap[lo] {
+                hi = lo;
+                step = step.saturating_mul(2);
+                lo = hi.saturating_sub(step);
+            }
+            if lo < hi && q_dem(draw_c1[lo]) > cum_cap[lo] {
+                lo += 1;
+            }
+        }
+
+        while lo < hi {
+            let mid = lo + (hi - lo) / 2;
+            if q_dem(draw_c1[mid]) > cum_cap[mid] {
+                lo = mid + 1;
+            } else {
+                hi = mid;
+            }
+        }
+
+        let (p_star, q_star) = if lo < m {
+            let q_lo = if lo == 0 { 0.0 } else { cum_cap[lo - 1] };
+            let d_at_c = q_dem(draw_c1[lo]);
+            if d_at_c < q_lo {
+                (p_inv(q_lo), q_lo)
+            } else {
+                (draw_c1[lo], d_at_c)
+            }
+        } else {
+            let p_cap_eff = price_cap.max(c_max);
+            let d_at_cap = q_dem(p_cap_eff);
+            if d_at_cap <= k_avail {
+                (p_inv(k_avail).min(p_cap_eff), k_avail)
+            } else {
+                (p_cap_eff, k_avail)
+            }
+        };
+
+        let dwl = if p_obs > p_star && q_star > q_res {
+            let cost_at_q = |target_q: f64| -> f64 {
+                if target_q <= 0.0 {
+                    0.0
+                } else if target_q >= k_avail {
+                    total_cost
+                } else {
+                    let cidx = cum_cap.partition_point(|&v| v < target_q).min(m - 1);
+                    let pc = if cidx == 0 { 0.0 } else { cum_cap[cidx - 1] };
+                    let pcost = if cidx == 0 { 0.0 } else { cum_cost[cidx - 1] };
+                    let d = (target_q - pc).clamp(0.0, draw_cap[cidx]);
+                    pcost + draw_c1[cidx] * d
+                }
+            };
+            let c_qstar = cost_at_q(q_star);
+            let c_q0 = if q_res <= k_avail {
+                prod_cost
+            } else {
+                cost_at_q(q_res.min(k_avail))
+            };
+            let gross_u = constant_elasticity_utility_integral(p_obs, q_res, eps, q_res, q_star);
+            (gross_u - (c_qstar - c_q0)).max(0.0)
+        } else {
+            0.0
+        };
+
+        (p_star, q_star, dwl)
+    };
+
+    DrawOutcome {
+        comp_price,
+        prod_cost,
+        inframarginal_rent,
+        scarcity_rent,
+        shortage,
+        elastic_price: Some(ep),
+        elastic_qty: Some(eq),
+        dwl: Some(dwl),
+    }
+}
+
+/// Compute the largest prefix length `k < n` where even 100% fleet availability cannot clear `q_res`.
+#[inline]
+fn compute_inelastic_safe_end(pref_cap: &[f64], n: usize, q_res: f64, tol: f64) -> usize {
+    if n <= 1 || pref_cap[1] + tol >= q_res {
+        return 0;
+    }
+    let mut lo = 0usize;
+    let mut hi = n - 1;
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if pref_cap[mid] + tol < q_res {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+/// Compute the largest prefix length `k < n` where even 100% fleet availability cannot clear
+/// either inelastic `q_res` or elastic demand `q_dem(c1[i])` for any `i < k`.
+#[inline]
+fn compute_elastic_safe_end(
+    pref_cap: &[f64],
+    c1_pow_eps: &[f64],
+    q_res: f64,
+    tol: f64,
+    hour_scale: f64,
+) -> usize {
+    let n = c1_pow_eps.len();
+    if n <= 1 || !(hour_scale > 0.0 && hour_scale.is_finite()) {
+        return 0;
+    }
+    let mut lo = 0usize;
+    let mut hi = n - 1;
+    while lo < hi {
+        let mid = lo + (hi - lo).div_ceil(2);
+        if pref_cap[mid] + tol < q_res && pref_cap[mid] < hour_scale * c1_pow_eps[mid - 1] {
+            lo = mid;
+        } else {
+            hi = mid - 1;
+        }
+    }
+    lo
+}
+
+/// Branchless 64-unit bitmask outage accumulation for a single stream over `[start, end)`.
+/// Extracts offline units in strict ascending index order via `trailing_zeros`.
+#[inline]
+fn accumulate_outages_single(
+    rng: &mut Xoshiro256StarStar,
+    thresh_shifted: &[u64],
+    caps: &[f64],
+    unit_costs: &[f64],
+    start: usize,
+    end: usize,
+) -> (f64, f64) {
+    let mut out_cap = 0.0_f64;
+    let mut out_cost = 0.0_f64;
+    let mut i0 = start;
+    while i0 < end {
+        let len = (end - i0).min(64);
+        let mut fail = 0u64;
+        let mut bit = 1u64;
+        for &ts in &thresh_shifted[i0..i0 + len] {
+            if rng.next_u64() >= ts {
+                fail |= bit;
+            }
+            bit <<= 1;
+        }
+        let c_slice = &caps[i0..i0 + len];
+        let u_slice = &unit_costs[i0..i0 + len];
+        while fail != 0 {
+            let j = fail.trailing_zeros() as usize;
+            fail &= fail - 1;
+            out_cap += c_slice[j];
+            out_cost += u_slice[j];
+        }
+        i0 += len;
+    }
+    (out_cap, out_cost)
+}
+
+/// Branchless 64-unit bitmask outage accumulation across 2 lockstep GPR-resident streams.
+/// Eight 64-bit state words fit cleanly in x86-64 and ARM64 integer registers with zero spills,
+/// overlapping both Xoshiro256** dependency chains for ~2x instruction-level parallelism.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn accumulate_outages_batch2(
+    rng0: &mut Xoshiro256StarStar,
+    rng1: &mut Xoshiro256StarStar,
+    thresh_shifted: &[u64],
+    caps: &[f64],
+    unit_costs: &[f64],
+    start: usize,
+    end: usize,
+    out_cap: &mut [f64; 2],
+    out_cost: &mut [f64; 2],
+) {
+    let mut i0 = start;
+    while i0 < end {
+        let len = (end - i0).min(64);
+        let mut f0 = 0u64;
+        let mut f1 = 0u64;
+        let mut bit = 1u64;
+        for &ts in &thresh_shifted[i0..i0 + len] {
+            let r0 = rng0.next_u64();
+            let r1 = rng1.next_u64();
+            if r0 >= ts {
+                f0 |= bit;
+            }
+            if r1 >= ts {
+                f1 |= bit;
+            }
+            bit <<= 1;
+        }
+        let c_slice = &caps[i0..i0 + len];
+        let u_slice = &unit_costs[i0..i0 + len];
+        while f0 != 0 {
+            let j = f0.trailing_zeros() as usize;
+            f0 &= f0 - 1;
+            out_cap[0] += c_slice[j];
+            out_cost[0] += u_slice[j];
+        }
+        while f1 != 0 {
+            let j = f1.trailing_zeros() as usize;
+            f1 &= f1 - 1;
+            out_cap[1] += c_slice[j];
+            out_cost[1] += u_slice[j];
+        }
+        i0 += len;
+    }
+}
+
+/// Single-draw fast zero-allocation elastic MC clearing using cached `c1^eps`, `safe_end`
+/// pre-clearing bitmask outage fast-forward, and shift-free threshold comparisons.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn clear_step_stack_mc_elastic_single_fast(
+    stack: &SortedStack,
+    c1_pow_eps: &[f64],
+    rng: &mut Xoshiro256StarStar,
+    q_res: f64,
+    p_obs: f64,
+    price_cap: f64,
+    eps: f64,
+    hour_scale: f64,
+    safe_end: usize,
+) -> DrawOutcome {
+    let n = stack.len();
+    let thresh_shifted = &stack.avail_thresh_shifted;
+    let caps = &stack.capacity_mw;
+    let c1s = &stack.c1;
+    let unit_costs = &stack.unit_cost;
+    let pref_cap = &stack.prefix_full_cap;
+    let pref_cost = &stack.prefix_full_cost;
+    let tol = 1e-12 * q_res.max(1.0);
+    let inv_q_res = 1.0 / q_res;
+    let inv_eps = 1.0 / eps;
+
+    let mut cum = 0.0_f64;
+    let mut cost = 0.0_f64;
+    let mut inel_done = false;
+    let mut el_done = false;
+    let mut comp_price = 0.0_f64;
+    let mut prod_cost = 0.0_f64;
+    let mut p_star = 0.0_f64;
+    let mut q_star = 0.0_f64;
+    let mut c_qstar = 0.0_f64;
+    let mut any_avail = false;
+    let mut c_max = 0.0_f64;
+
+    let mut i0 = 0usize;
+    if safe_end > 0 && stack.use_outage_complement {
+        let (out_cap, out_cost) =
+            accumulate_outages_single(rng, thresh_shifted, caps, unit_costs, 0, safe_end);
+        cum = (pref_cap[safe_end] - out_cap).max(0.0);
+        cost = (pref_cost[safe_end] - out_cost).max(0.0);
+        if cum > 0.0 {
+            any_avail = true;
+            c_max = c1s[safe_end - 1];
+        }
+        i0 = safe_end;
+    }
+
+    const BLK: usize = 16;
+    while i0 < n && !(inel_done && el_done) {
+        let i_end = (i0 + BLK).min(n);
+        let block_cap = pref_cap[i_end] - pref_cap[i0];
+        let d_min_block = hour_scale * c1_pow_eps[i_end - 1];
+        if !inel_done
+            && !el_done
+            && cum + block_cap + tol < q_res
+            && cum + block_cap < d_min_block
+            && i_end < n
+        {
+            if stack.use_outage_complement {
+                let (out_cap, out_cost) =
+                    accumulate_outages_single(rng, thresh_shifted, caps, unit_costs, i0, i_end);
+                let blk_avail_cap = (block_cap - out_cap).max(0.0);
+                let blk_avail_cost = ((pref_cost[i_end] - pref_cost[i0]) - out_cost).max(0.0);
+                cum += blk_avail_cap;
+                cost += blk_avail_cost;
+                if blk_avail_cap > 0.0 {
+                    any_avail = true;
+                    c_max = c1s[i_end - 1];
+                }
+            } else {
+                for i in i0..i_end {
+                    let avail = rng.next_u64() < thresh_shifted[i];
+                    let m = if avail { 1.0 } else { 0.0 };
+                    cum += m * caps[i];
+                    cost += m * unit_costs[i];
+                    if avail {
+                        any_avail = true;
+                        c_max = c1s[i];
+                    }
+                }
+            }
+        } else {
+            for i in i0..i_end {
+                if rng.next_u64() >= thresh_shifted[i] {
+                    continue;
+                }
+                let k = caps[i];
+                let c = c1s[i];
+                any_avail = true;
+                c_max = c;
+                let prev = cum;
+                let prev_cost = cost;
+                let next = prev + k;
+                let d_at_c = hour_scale * c1_pow_eps[i];
+
+                if !inel_done && next + tol >= q_res {
+                    let dispatch = (q_res - prev).clamp(0.0, k);
+                    comp_price = c;
+                    prod_cost = prev_cost + c * dispatch;
+                    inel_done = true;
+                }
+                if !el_done {
+                    if d_at_c < prev {
+                        p_star = if prev <= 0.0 {
+                            f64::INFINITY
+                        } else {
+                            p_obs * (prev * inv_q_res).powf(inv_eps)
+                        };
+                        q_star = prev;
+                        c_qstar = prev_cost;
+                        el_done = true;
+                    } else if d_at_c <= next {
+                        p_star = c;
+                        q_star = d_at_c;
+                        c_qstar = prev_cost + c * (d_at_c - prev);
+                        el_done = true;
+                    }
+                }
+                cum = next;
+                cost = prev_cost + unit_costs[i];
+                if inel_done && el_done {
+                    break;
+                }
+            }
+        }
+        i0 = i_end;
+    }
+
+    let k_avail = cum;
+    let total_cost = cost;
+    let c_max_eff = if any_avail { c_max } else { 0.0 };
+    let shortage = !inel_done;
+    if shortage {
+        comp_price = if any_avail {
+            price_cap.max(c_max)
+        } else {
+            price_cap
+        };
+        prod_cost = total_cost;
+    }
+    if !el_done {
+        if !any_avail || k_avail <= 0.0 {
+            p_star = price_cap;
+            q_star = 0.0;
+            c_qstar = 0.0;
+        } else {
+            let p_cap_eff = price_cap.max(c_max);
+            let d_at_cap = q_res * (p_cap_eff / p_obs).powf(eps);
+            if d_at_cap <= k_avail {
+                p_star = (p_obs * (k_avail * inv_q_res).powf(inv_eps)).min(p_cap_eff);
+                q_star = k_avail;
+            } else {
+                p_star = p_cap_eff;
+                q_star = k_avail;
+            }
+            c_qstar = total_cost;
+        }
+    }
+
+    let inframarginal_rent = comp_price.min(c_max_eff) * q_res - prod_cost;
+    let scarcity_rent = (comp_price - c_max_eff).max(0.0) * q_res;
+    let dwl = if p_obs > p_star && q_star > q_res {
+        let gross_u = constant_elasticity_utility_integral(p_obs, q_res, eps, q_res, q_star);
+        (gross_u - (c_qstar - prod_cost)).max(0.0)
+    } else {
+        0.0
+    };
+
+    DrawOutcome {
+        comp_price,
+        prod_cost,
+        inframarginal_rent,
+        scarcity_rent,
+        shortage,
+        elastic_price: Some(p_star),
+        elastic_qty: Some(q_star),
+        dwl: Some(dwl),
+    }
+}
+
+/// 2-draw lockstep inelastic Monte Carlo clearing using two register-resident Xoshiro256**
+/// streams, `safe_end` 64-unit bitmask outage fast-forwarding, and early exit once both clear.
+#[inline]
+fn clear_step_stack_mc_inelastic_batch2(
+    stack: &SortedStack,
+    seed: u64,
+    stream0: u64,
+    q_res: f64,
+    price_cap: f64,
+    safe_end: usize,
+) -> [DrawOutcome; 2] {
+    let n = stack.len();
+    let thresh_shifted = &stack.avail_thresh_shifted;
+    let caps = &stack.capacity_mw;
+    let c1s = &stack.c1;
+    let unit_costs = &stack.unit_cost;
+    let pref_cap = &stack.prefix_full_cap;
+    let pref_cost = &stack.prefix_full_cost;
+    let tol = 1e-12 * q_res.max(1.0);
+
+    let mut rng0 = Xoshiro256StarStar::from_seed_and_stream(seed, stream0);
+    let mut rng1 = Xoshiro256StarStar::from_seed_and_stream(seed, stream0.wrapping_add(1));
+
+    let mut cum = [0.0_f64; 2];
+    let mut cost = [0.0_f64; 2];
+    let mut done = [false; 2];
+    let mut comp_price = [0.0_f64; 2];
+    let mut prod_cost = [0.0_f64; 2];
+    let mut done_mask = 0u8;
+
+    let mut i0 = 0usize;
+    if safe_end > 0 && stack.use_outage_complement {
+        let mut out_cap = [0.0_f64; 2];
+        let mut out_cost = [0.0_f64; 2];
+        accumulate_outages_batch2(
+            &mut rng0,
+            &mut rng1,
+            thresh_shifted,
+            caps,
+            unit_costs,
+            0,
+            safe_end,
+            &mut out_cap,
+            &mut out_cost,
+        );
+        let base_cap = pref_cap[safe_end];
+        let base_cost = pref_cost[safe_end];
+        cum[0] = (base_cap - out_cap[0]).max(0.0);
+        cum[1] = (base_cap - out_cap[1]).max(0.0);
+        cost[0] = (base_cost - out_cost[0]).max(0.0);
+        cost[1] = (base_cost - out_cost[1]).max(0.0);
+        i0 = safe_end;
+    }
+
+    const BLK: usize = 16;
+    while i0 < n && done_mask != 0b11 {
+        let i_end = (i0 + BLK).min(n);
+        let block_cap = pref_cap[i_end] - pref_cap[i0];
+        let max_cum = cum[0].max(cum[1]);
+
+        if done_mask == 0 && max_cum + block_cap + tol < q_res {
+            if stack.use_outage_complement {
+                let mut out_cap = [0.0_f64; 2];
+                let mut out_cost = [0.0_f64; 2];
+                accumulate_outages_batch2(
+                    &mut rng0,
+                    &mut rng1,
+                    thresh_shifted,
+                    caps,
+                    unit_costs,
+                    i0,
+                    i_end,
+                    &mut out_cap,
+                    &mut out_cost,
+                );
+                let block_cost = pref_cost[i_end] - pref_cost[i0];
+                cum[0] += (block_cap - out_cap[0]).max(0.0);
+                cum[1] += (block_cap - out_cap[1]).max(0.0);
+                cost[0] += (block_cost - out_cost[0]).max(0.0);
+                cost[1] += (block_cost - out_cost[1]).max(0.0);
+            } else {
+                for i in i0..i_end {
+                    let ts = thresh_shifted[i];
+                    let k = caps[i];
+                    let uc = unit_costs[i];
+                    if rng0.next_u64() < ts {
+                        cum[0] += k;
+                        cost[0] += uc;
+                    }
+                    if rng1.next_u64() < ts {
+                        cum[1] += k;
+                        cost[1] += uc;
+                    }
+                }
+            }
+        } else {
+            for i in i0..i_end {
+                let ts = thresh_shifted[i];
+                let k = caps[i];
+                let c = c1s[i];
+                let uc = unit_costs[i];
+                if !done[0] && rng0.next_u64() < ts {
+                    let prev = cum[0];
+                    let next = prev + k;
+                    if next + tol >= q_res {
+                        comp_price[0] = c;
+                        prod_cost[0] = cost[0] + c * (q_res - prev).clamp(0.0, k);
+                        done[0] = true;
+                        done_mask |= 0b01;
+                    } else {
+                        cum[0] = next;
+                        cost[0] += uc;
+                    }
+                }
+                if !done[1] && rng1.next_u64() < ts {
+                    let prev = cum[1];
+                    let next = prev + k;
+                    if next + tol >= q_res {
+                        comp_price[1] = c;
+                        prod_cost[1] = cost[1] + c * (q_res - prev).clamp(0.0, k);
+                        done[1] = true;
+                        done_mask |= 0b10;
+                    } else {
+                        cum[1] = next;
+                        cost[1] += uc;
+                    }
+                }
+                if done_mask == 0b11 {
+                    break;
+                }
+            }
+        }
+        i0 = i_end;
+    }
+
+    let empty = DrawOutcome {
+        comp_price: 0.0,
+        prod_cost: 0.0,
+        inframarginal_rent: 0.0,
+        scarcity_rent: 0.0,
+        shortage: false,
+        elastic_price: None,
+        elastic_qty: None,
+        dwl: None,
+    };
+    let mut out = [empty; 2];
+
+    for d in 0..2 {
+        if done[d] {
+            let p = comp_price[d];
+            let pc = prod_cost[d];
+            out[d] = DrawOutcome {
+                comp_price: p,
+                prod_cost: pc,
+                inframarginal_rent: p * q_res - pc,
+                scarcity_rent: 0.0,
+                shortage: false,
+                elastic_price: None,
+                elastic_qty: None,
+                dwl: None,
+            };
+        } else {
+            let mut rng =
+                Xoshiro256StarStar::from_seed_and_stream(seed, stream0.wrapping_add(d as u64));
+            out[d] = clear_step_stack_mc_inelastic(
+                stack,
+                &mut rng,
+                q_res,
+                price_cap,
+                StackTieConvention::LeftLimit,
+            );
+        }
+    }
+    out
+}
+
+/// 2-draw lockstep elastic (`eps < 0`, `LeftLimit`) Monte Carlo clearing using two GPR-resident
+/// Xoshiro256** streams (zero register spills on x86-64/ARM64), `safe_end` 64-unit bitmask
+/// outage fast-forwarding, shift-free thresholds, cached `c1^eps`, and early exit.
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn clear_step_stack_mc_elastic_batch2(
+    stack: &SortedStack,
+    c1_pow_eps: &[f64],
+    seed: u64,
+    stream0: u64,
+    q_res: f64,
+    p_obs: f64,
+    price_cap: f64,
+    eps: f64,
+    hour_scale: f64,
+    safe_end: usize,
+) -> [DrawOutcome; 2] {
+    let n = stack.len();
+    let thresh_shifted = &stack.avail_thresh_shifted;
+    let caps = &stack.capacity_mw;
+    let c1s = &stack.c1;
+    let unit_costs = &stack.unit_cost;
+    let pref_cap = &stack.prefix_full_cap;
+    let pref_cost = &stack.prefix_full_cost;
+    let tol = 1e-12 * q_res.max(1.0);
+    let inv_q_res = 1.0 / q_res;
+    let inv_eps = 1.0 / eps;
+
+    let mut rng0 = Xoshiro256StarStar::from_seed_and_stream(seed, stream0);
+    let mut rng1 = Xoshiro256StarStar::from_seed_and_stream(seed, stream0.wrapping_add(1));
+
+    let mut cum = [0.0_f64; 2];
+    let mut cost = [0.0_f64; 2];
+    let mut inel_done = [false; 2];
+    let mut el_done = [false; 2];
+    let mut comp_price = [0.0_f64; 2];
+    let mut prod_cost = [0.0_f64; 2];
+    let mut p_star = [0.0_f64; 2];
+    let mut q_star = [0.0_f64; 2];
+    let mut c_qstar = [0.0_f64; 2];
+    let mut all_done_mask = 0u8;
+
+    let mut i0 = 0usize;
+    if safe_end > 0 && stack.use_outage_complement {
+        let mut out_cap = [0.0_f64; 2];
+        let mut out_cost = [0.0_f64; 2];
+        accumulate_outages_batch2(
+            &mut rng0,
+            &mut rng1,
+            thresh_shifted,
+            caps,
+            unit_costs,
+            0,
+            safe_end,
+            &mut out_cap,
+            &mut out_cost,
+        );
+        let base_cap = pref_cap[safe_end];
+        let base_cost = pref_cost[safe_end];
+        cum[0] = (base_cap - out_cap[0]).max(0.0);
+        cum[1] = (base_cap - out_cap[1]).max(0.0);
+        cost[0] = (base_cost - out_cost[0]).max(0.0);
+        cost[1] = (base_cost - out_cost[1]).max(0.0);
+        i0 = safe_end;
+    }
+
+    const BLK: usize = 16;
+    while i0 < n && all_done_mask != 0b11 {
+        let i_end = (i0 + BLK).min(n);
+        let block_cap = pref_cap[i_end] - pref_cap[i0];
+        let d_min_block = hour_scale * c1_pow_eps[i_end - 1];
+        let max_cum = cum[0].max(cum[1]);
+
+        if !(inel_done[0] || inel_done[1])
+            && !(el_done[0] || el_done[1])
+            && max_cum + block_cap + tol < q_res
+            && max_cum + block_cap < d_min_block
+        {
+            if stack.use_outage_complement {
+                let mut out_cap = [0.0_f64; 2];
+                let mut out_cost = [0.0_f64; 2];
+                accumulate_outages_batch2(
+                    &mut rng0,
+                    &mut rng1,
+                    thresh_shifted,
+                    caps,
+                    unit_costs,
+                    i0,
+                    i_end,
+                    &mut out_cap,
+                    &mut out_cost,
+                );
+                let block_cost = pref_cost[i_end] - pref_cost[i0];
+                cum[0] += (block_cap - out_cap[0]).max(0.0);
+                cum[1] += (block_cap - out_cap[1]).max(0.0);
+                cost[0] += (block_cost - out_cost[0]).max(0.0);
+                cost[1] += (block_cost - out_cost[1]).max(0.0);
+            } else {
+                for i in i0..i_end {
+                    let ts = thresh_shifted[i];
+                    let k = caps[i];
+                    let uc = unit_costs[i];
+                    if rng0.next_u64() < ts {
+                        cum[0] += k;
+                        cost[0] += uc;
+                    }
+                    if rng1.next_u64() < ts {
+                        cum[1] += k;
+                        cost[1] += uc;
+                    }
+                }
+            }
+        } else {
+            for i in i0..i_end {
+                let ts = thresh_shifted[i];
+                let k = caps[i];
+                let c = c1s[i];
+                let uc = unit_costs[i];
+                let d_at_c = hour_scale * c1_pow_eps[i];
+                if !(inel_done[0] && el_done[0]) && rng0.next_u64() < ts {
+                    let prev = cum[0];
+                    let prev_cost = cost[0];
+                    let next = prev + k;
+                    if !inel_done[0] && next + tol >= q_res {
+                        comp_price[0] = c;
+                        prod_cost[0] = prev_cost + c * (q_res - prev).clamp(0.0, k);
+                        inel_done[0] = true;
+                    }
+                    if !el_done[0] {
+                        if d_at_c < prev {
+                            p_star[0] = if prev <= 0.0 {
+                                f64::INFINITY
+                            } else {
+                                p_obs * (prev * inv_q_res).powf(inv_eps)
+                            };
+                            q_star[0] = prev;
+                            c_qstar[0] = prev_cost;
+                            el_done[0] = true;
+                        } else if d_at_c <= next {
+                            p_star[0] = c;
+                            q_star[0] = d_at_c;
+                            c_qstar[0] = prev_cost + c * (d_at_c - prev);
+                            el_done[0] = true;
+                        }
+                    }
+                    if inel_done[0] && el_done[0] {
+                        all_done_mask |= 0b01;
+                    } else {
+                        cum[0] = next;
+                        cost[0] = prev_cost + uc;
+                    }
+                }
+                if !(inel_done[1] && el_done[1]) && rng1.next_u64() < ts {
+                    let prev = cum[1];
+                    let prev_cost = cost[1];
+                    let next = prev + k;
+                    if !inel_done[1] && next + tol >= q_res {
+                        comp_price[1] = c;
+                        prod_cost[1] = prev_cost + c * (q_res - prev).clamp(0.0, k);
+                        inel_done[1] = true;
+                    }
+                    if !el_done[1] {
+                        if d_at_c < prev {
+                            p_star[1] = if prev <= 0.0 {
+                                f64::INFINITY
+                            } else {
+                                p_obs * (prev * inv_q_res).powf(inv_eps)
+                            };
+                            q_star[1] = prev;
+                            c_qstar[1] = prev_cost;
+                            el_done[1] = true;
+                        } else if d_at_c <= next {
+                            p_star[1] = c;
+                            q_star[1] = d_at_c;
+                            c_qstar[1] = prev_cost + c * (d_at_c - prev);
+                            el_done[1] = true;
+                        }
+                    }
+                    if inel_done[1] && el_done[1] {
+                        all_done_mask |= 0b10;
+                    } else {
+                        cum[1] = next;
+                        cost[1] = prev_cost + uc;
+                    }
+                }
+                if all_done_mask == 0b11 {
+                    break;
+                }
+            }
+        }
+        i0 = i_end;
+    }
+
+    let empty = DrawOutcome {
+        comp_price: 0.0,
+        prod_cost: 0.0,
+        inframarginal_rent: 0.0,
+        scarcity_rent: 0.0,
+        shortage: false,
+        elastic_price: None,
+        elastic_qty: None,
+        dwl: None,
+    };
+    let mut out = [empty; 2];
+
+    for d in 0..2 {
+        if inel_done[d] && el_done[d] {
+            let p = comp_price[d];
+            let pc = prod_cost[d];
+            let ep = p_star[d];
+            let eq = q_star[d];
+            let dwl = if p_obs > ep && eq > q_res {
+                let gross_u = constant_elasticity_utility_integral(p_obs, q_res, eps, q_res, eq);
+                (gross_u - (c_qstar[d] - pc)).max(0.0)
+            } else {
+                0.0
+            };
+            out[d] = DrawOutcome {
+                comp_price: p,
+                prod_cost: pc,
+                inframarginal_rent: p * q_res - pc,
+                scarcity_rent: 0.0,
+                shortage: false,
+                elastic_price: Some(ep),
+                elastic_qty: Some(eq),
+                dwl: Some(dwl),
+            };
+        } else {
+            let mut rng =
+                Xoshiro256StarStar::from_seed_and_stream(seed, stream0.wrapping_add(d as u64));
+            out[d] = clear_step_stack_mc_elastic_single_fast(
+                stack, c1_pow_eps, &mut rng, q_res, p_obs, price_cap, eps, hour_scale, safe_end,
+            );
+        }
+    }
+    out
 }
 
 /// Clear a constant-MC (`c2 == 0`) thermal merit-order stack for a single draw.
@@ -1929,9 +3196,12 @@ fn run_circular_block_bootstrap(
     let n_threads = resolve_thread_count(config.num_threads, b_reps);
     let seed = config.bootstrap_seed;
 
-    let run_range = |start_r: usize, end_r: usize| -> Result<Vec<(f64, f64, f64)>> {
-        let mut out = Vec::with_capacity(end_r - start_r);
-        for r in start_r..end_r {
+    // Pre-allocate flat output buffer once so worker threads write directly into disjoint slices
+    // with zero per-thread Vec allocations and zero merge copies.
+    let mut reps = vec![(0.0_f64, 0.0_f64, 0.0_f64); b_reps];
+    let fill_range = |start_r: usize, dst: &mut [(f64, f64, f64)]| -> Result<()> {
+        for (offset_r, slot) in dst.iter_mut().enumerate() {
+            let r = start_r + offset_r;
             let mut rng = Xoshiro256StarStar::from_seed_and_stream(seed, r as u64);
             let mut sum_e = CompensatedSum::new();
             let mut sum_dr = CompensatedSum::new();
@@ -1970,42 +3240,42 @@ fn run_circular_block_bootstrap(
             } else {
                 0.0
             };
-            out.push((tot_dr, lerner, comp_p));
+            *slot = (tot_dr, lerner, comp_p);
         }
-        Ok(out)
+        Ok(())
     };
 
-    let reps: Vec<(f64, f64, f64)> = if n_threads <= 1 || b_reps < 64 {
-        run_range(0, b_reps)?
+    if n_threads <= 1 || b_reps < 64 {
+        fill_range(0, &mut reps)?;
     } else {
         let chunk = b_reps.div_ceil(n_threads);
-        let mut parts: Vec<Result<Vec<(f64, f64, f64)>>> = Vec::with_capacity(n_threads);
+        let mut results: Vec<Result<()>> = Vec::with_capacity(n_threads);
         thread::scope(|s| {
             let mut handles = Vec::with_capacity(n_threads);
-            for t in 0..n_threads {
-                let start_r = t * chunk;
-                if start_r >= b_reps {
-                    break;
-                }
-                let end_r = (start_r + chunk).min(b_reps);
-                let run_fn = &run_range;
-                handles.push(s.spawn(move || run_fn(start_r, end_r)));
+            let mut rem = reps.as_mut_slice();
+            let mut start_r = 0usize;
+            while !rem.is_empty() {
+                let take = chunk.min(rem.len());
+                let (head, tail) = rem.split_at_mut(take);
+                rem = tail;
+                let run_fn = &fill_range;
+                let my_start = start_r;
+                handles.push(s.spawn(move || run_fn(my_start, head)));
+                start_r += take;
             }
             for h in handles {
                 match h.join() {
-                    Ok(res) => parts.push(res),
-                    Err(_) => parts.push(Err(PowermktError::InvalidDomain {
+                    Ok(res) => results.push(res),
+                    Err(_) => results.push(Err(PowermktError::InvalidDomain {
                         message: "BBW bootstrap thread panicked unexpectedly".to_string(),
                     })),
                 }
             }
         });
-        let mut all = Vec::with_capacity(b_reps);
-        for part in parts {
-            all.extend(part?);
+        for res in results {
+            res?;
         }
-        all
-    };
+    }
 
     let mut dr_stats = WelfordStats::new();
     let mut lerner_stats = WelfordStats::new();

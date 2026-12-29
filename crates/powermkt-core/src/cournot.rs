@@ -214,14 +214,16 @@ impl TransmissionNetwork {
 
         let mut ptdf = DenseMatrix::zeros(n_lines, n_bus);
         let mut rhs = vec![0.0_f64; n_red];
+        let mut y_buf = vec![0.0_f64; n_red];
+        let mut delta_red = vec![0.0_f64; n_red];
 
         for (rn, &bus_n) in red_to_bus.iter().enumerate() {
             rhs[rn] = 1.0;
-            let delta_red = match (&chol, &lu) {
-                (Ok(c), _) => c.solve(&rhs)?,
-                (Err(_), Some(l)) => l.solve(&rhs)?,
+            match (&chol, &lu) {
+                (Ok(c), _) => c.solve_into(&rhs, &mut y_buf, &mut delta_red)?,
+                (Err(_), Some(l)) => l.solve_into(&rhs, &mut y_buf, &mut delta_red)?,
                 (Err(e), None) => return Err(e.clone()),
-            };
+            }
             rhs[rn] = 0.0;
 
             for (l_idx, line) in self.lines.iter().enumerate() {
@@ -512,6 +514,86 @@ impl CournotSolver {
         }
         .min(intercept_multipliers.len())
         .max(1);
+
+        // Fast path: single-node / line-free IBR batch reuses precomputed firm supply curves
+        // and per-thread scratch buffers across every scenario (zero per-scenario rebuilds).
+        let use_fast_ibr = self.config.method == CournotSolverMethod::IterativeBestResponse
+            && (self.config.model == CournotModel::SingleNode
+                || (base_network.lines.is_empty()
+                    && matches!(
+                        self.config.model,
+                        CournotModel::PoolcoArbitrage | CournotModel::CompetitiveDcOpf
+                    )));
+
+        if use_fast_ibr {
+            let strategic = self.config.model != CournotModel::CompetitiveDcOpf;
+            let ctx = PrecomputedIbrContext::build(fleet, strategic);
+            let (base_a, base_b) = aggregate_linear_demand(base_network);
+            let ptdf = DenseMatrix::zeros(base_network.lines.len(), base_network.nodes.len());
+            let zero_mu = vec![0.0_f64; base_network.lines.len()];
+
+            let solve_chunk = |mults: &[f64]| -> Result<Vec<CournotSolution>> {
+                let mut net = base_network.clone();
+                let mut scratch = IbrScratch::new(fleet.units.len(), fleet.firms.len());
+                let mut out = Vec::with_capacity(mults.len());
+                for &mult in mults {
+                    for (dst, src) in net.nodes.iter_mut().zip(&base_network.nodes) {
+                        dst.demand_intercept = src.demand_intercept * mult;
+                    }
+                    let (q_vec, lambda_vec, residual, iterations) = solve_single_node_ibr_with_ctx(
+                        fleet,
+                        &ctx,
+                        base_a * mult,
+                        base_b,
+                        &self.config,
+                        &mut scratch,
+                    );
+                    out.push(assemble_poolco_solution(
+                        fleet,
+                        &net,
+                        &ptdf,
+                        q_vec,
+                        lambda_vec,
+                        &zero_mu,
+                        &zero_mu,
+                        self.config.exogenous_fringe_mw,
+                        self.config.model,
+                        self.config.method,
+                        residual,
+                        iterations,
+                        self.config.tolerance,
+                    )?);
+                }
+                Ok(out)
+            };
+
+            if n_threads <= 1 || intercept_multipliers.len() < 4 {
+                return solve_chunk(intercept_multipliers);
+            }
+            let chunk_size = intercept_multipliers.len().div_ceil(n_threads);
+            let mut parts: Vec<Result<Vec<CournotSolution>>> = Vec::with_capacity(n_threads);
+            thread::scope(|s| {
+                let mut handles = Vec::with_capacity(n_threads);
+                for chunk in intercept_multipliers.chunks(chunk_size) {
+                    let f_ref = &solve_chunk;
+                    handles.push(s.spawn(move || f_ref(chunk)));
+                }
+                for h in handles {
+                    match h.join() {
+                        Ok(res) => parts.push(res),
+                        Err(_) => parts.push(Err(PowermktError::InvalidDomain {
+                            message: "CournotSolver worker thread panicked unexpectedly"
+                                .to_string(),
+                        })),
+                    }
+                }
+            });
+            let mut all = Vec::with_capacity(intercept_multipliers.len());
+            for part in parts {
+                all.extend(part?);
+            }
+            return Ok(all);
+        }
 
         if n_threads <= 1 || intercept_multipliers.len() < 4 {
             let mut net = base_network.clone();
@@ -1436,6 +1518,85 @@ impl PrecomputedFirmCurve {
     }
 }
 
+/// Precomputed firm-level piecewise-linear curves and strategic flags reusable across demand scenarios.
+struct PrecomputedIbrContext {
+    firm_curves: Vec<PrecomputedFirmCurve>,
+    fringe_curve: PrecomputedFirmCurve,
+    strat_flags: Vec<bool>,
+}
+
+impl PrecomputedIbrContext {
+    fn build(fleet: &Fleet, model_strategic: bool) -> Self {
+        let g = fleet.units.len();
+        let n_firms = fleet.firms.len();
+        let strat_flags: Vec<bool> = (0..g)
+            .map(|i| is_unit_strategic(fleet, i, model_strategic))
+            .collect();
+
+        // Build flat CSR firm-to-strategic-unit grouping (zero Vec<Vec<usize>>)
+        let mut firm_counts = vec![0usize; n_firms];
+        let mut fringe_count = 0usize;
+        for i in 0..g {
+            if strat_flags[i] {
+                firm_counts[fleet.units[i].firm_id] += 1;
+            } else {
+                fringe_count += 1;
+            }
+        }
+        let mut firm_offsets = vec![0usize; n_firms + 1];
+        for f in 0..n_firms {
+            firm_offsets[f + 1] = firm_offsets[f] + firm_counts[f];
+        }
+        let mut firm_cursor = firm_offsets[..n_firms].to_vec();
+        let mut firm_units_flat = vec![0usize; firm_offsets[n_firms]];
+        let mut fringe_units = Vec::with_capacity(fringe_count);
+        for i in 0..g {
+            if strat_flags[i] {
+                let f = fleet.units[i].firm_id;
+                firm_units_flat[firm_cursor[f]] = i;
+                firm_cursor[f] += 1;
+            } else {
+                fringe_units.push(i);
+            }
+        }
+
+        let firm_curves: Vec<PrecomputedFirmCurve> = (0..n_firms)
+            .map(|f| {
+                PrecomputedFirmCurve::build(
+                    fleet,
+                    &firm_units_flat[firm_offsets[f]..firm_offsets[f + 1]],
+                )
+            })
+            .collect();
+        let fringe_curve = PrecomputedFirmCurve::build(fleet, &fringe_units);
+
+        Self {
+            firm_curves,
+            fringe_curve,
+            strat_flags,
+        }
+    }
+}
+
+/// Reusable scratch buffers eliminating per-scenario heap allocations in Cournot IBR loops.
+struct IbrScratch {
+    q: Vec<f64>,
+    firm_q: Vec<f64>,
+    firm_q_check: Vec<f64>,
+    lambdas: Vec<f64>,
+}
+
+impl IbrScratch {
+    fn new(g: usize, n_firms: usize) -> Self {
+        Self {
+            q: vec![0.0_f64; g],
+            firm_q: vec![0.0_f64; n_firms],
+            firm_q_check: vec![0.0_f64; n_firms],
+            lambdas: vec![0.0_f64; g],
+        }
+    }
+}
+
 /// Damped Iterative Best-Response via precomputed exact water-filling over each firm's unit merit order.
 /// Uses flat CSR firm-to-unit indexing (zero `Vec<Vec<_>>`) and zero per-sweep heap allocations.
 fn solve_single_node_ibr(
@@ -1445,48 +1606,31 @@ fn solve_single_node_ibr(
     model_strategic: bool,
     config: &CournotConfig,
 ) -> Result<(Vec<f64>, Vec<f64>, f64, usize)> {
+    let ctx = PrecomputedIbrContext::build(fleet, model_strategic);
+    let mut scratch = IbrScratch::new(fleet.units.len(), fleet.firms.len());
+    Ok(solve_single_node_ibr_with_ctx(
+        fleet,
+        &ctx,
+        a,
+        b,
+        config,
+        &mut scratch,
+    ))
+}
+
+fn solve_single_node_ibr_with_ctx(
+    fleet: &Fleet,
+    ctx: &PrecomputedIbrContext,
+    a: f64,
+    b: f64,
+    config: &CournotConfig,
+    scratch: &mut IbrScratch,
+) -> (Vec<f64>, Vec<f64>, f64, usize) {
     let g = fleet.units.len();
     let n_firms = fleet.firms.len();
 
-    // Build flat CSR firm-to-strategic-unit grouping (zero Vec<Vec<usize>>)
-    let mut firm_counts = vec![0usize; n_firms];
-    let mut fringe_count = 0usize;
-    for i in 0..g {
-        if is_unit_strategic(fleet, i, model_strategic) {
-            firm_counts[fleet.units[i].firm_id] += 1;
-        } else {
-            fringe_count += 1;
-        }
-    }
-    let mut firm_offsets = vec![0usize; n_firms + 1];
-    for f in 0..n_firms {
-        firm_offsets[f + 1] = firm_offsets[f] + firm_counts[f];
-    }
-    let mut firm_cursor = firm_offsets[..n_firms].to_vec();
-    let mut firm_units_flat = vec![0usize; firm_offsets[n_firms]];
-    let mut fringe_units = Vec::with_capacity(fringe_count);
-    for i in 0..g {
-        if is_unit_strategic(fleet, i, model_strategic) {
-            let f = fleet.units[i].firm_id;
-            firm_units_flat[firm_cursor[f]] = i;
-            firm_cursor[f] += 1;
-        } else {
-            fringe_units.push(i);
-        }
-    }
-
-    let firm_curves: Vec<PrecomputedFirmCurve> = (0..n_firms)
-        .map(|f| {
-            PrecomputedFirmCurve::build(
-                fleet,
-                &firm_units_flat[firm_offsets[f]..firm_offsets[f + 1]],
-            )
-        })
-        .collect();
-    let fringe_curve = PrecomputedFirmCurve::build(fleet, &fringe_units);
-
-    let mut q = vec![0.0_f64; g];
-    let mut firm_q = vec![0.0_f64; n_firms];
+    scratch.q.fill(0.0);
+    scratch.firm_q.fill(0.0);
     let mut fringe_q = 0.0_f64;
     let mut total_q = 0.0_f64;
 
@@ -1495,36 +1639,40 @@ fn solve_single_node_ibr(
     let slope_mr = 2.0 * b;
     let mut stop_tol = config.tolerance * 0.1 * alpha / (1.0 + b * (n_firms as f64).max(1.0));
     let mut iterations = 0usize;
-    let mut firm_q_check = vec![0.0_f64; n_firms];
 
     while iterations < config.max_iterations {
         let mut max_change = 0.0_f64;
 
-        for (f, curve) in firm_curves.iter().enumerate() {
+        for (f, curve) in ctx.firm_curves.iter().enumerate() {
             if curve.unit_indices.is_empty() {
                 continue;
             }
-            let q_rival = total_q - firm_q[f];
+            let q_rival = total_q - scratch.firm_q[f];
             let q_fc = fleet.firms[f].forward_contract_mw;
             let a_eff = a - b * (q_rival + config.exogenous_fringe_mw - q_fc);
 
             let (q_f_br, max_du) =
-                curve.waterfill_and_damp(a_eff, slope_mr, alpha, one_minus_alpha, &mut q);
+                curve.waterfill_and_damp(a_eff, slope_mr, alpha, one_minus_alpha, &mut scratch.q);
 
-            let new_firm_q = one_minus_alpha * firm_q[f] + alpha * q_f_br;
-            let diff_f = (new_firm_q - firm_q[f]).abs().max(max_du);
+            let new_firm_q = one_minus_alpha * scratch.firm_q[f] + alpha * q_f_br;
+            let diff_f = (new_firm_q - scratch.firm_q[f]).abs().max(max_du);
             if diff_f > max_change {
                 max_change = diff_f;
             }
-            total_q += new_firm_q - firm_q[f];
-            firm_q[f] = new_firm_q;
+            total_q += new_firm_q - scratch.firm_q[f];
+            scratch.firm_q[f] = new_firm_q;
         }
 
-        if !fringe_curve.unit_indices.is_empty() {
+        if !ctx.fringe_curve.unit_indices.is_empty() {
             let q_rival = total_q - fringe_q;
             let a_eff = a - b * (q_rival + config.exogenous_fringe_mw);
-            let (q_fr_br, max_du) =
-                fringe_curve.waterfill_and_damp(a_eff, b, alpha, one_minus_alpha, &mut q);
+            let (q_fr_br, max_du) = ctx.fringe_curve.waterfill_and_damp(
+                a_eff,
+                b,
+                alpha,
+                one_minus_alpha,
+                &mut scratch.q,
+            );
             let new_fr_q = one_minus_alpha * fringe_q + alpha * q_fr_br;
             let diff = (new_fr_q - fringe_q).abs().max(max_du);
             if diff > max_change {
@@ -1537,27 +1685,27 @@ fn solve_single_node_ibr(
         iterations += 1;
         if max_change <= stop_tol {
             // Verify exact natural-map KKT residual before declaring convergence.
-            let q_tot_chk = compensated_sum_unrolled_4(&q);
-            firm_q_check.fill(0.0);
-            for (i, &qi) in q.iter().enumerate() {
-                if is_unit_strategic(fleet, i, model_strategic) {
-                    firm_q_check[fleet.units[i].firm_id] += qi;
+            let q_tot_chk = compensated_sum_unrolled_4(&scratch.q);
+            scratch.firm_q_check.fill(0.0);
+            for (i, &qi) in scratch.q.iter().enumerate() {
+                if ctx.strat_flags[i] {
+                    scratch.firm_q_check[fleet.units[i].firm_id] += qi;
                 }
             }
             let p_chk = a - b * (q_tot_chk + config.exogenous_fringe_mw);
             let mut kkt_chk = 0.0_f64;
             for (i, u) in fleet.units.iter().enumerate() {
-                let strat_i = is_unit_strategic(fleet, i, model_strategic);
-                let mr_i = if strat_i {
+                let mr_i = if ctx.strat_flags[i] {
                     p_chk
-                        - b * (firm_q_check[u.firm_id] - fleet.firms[u.firm_id].forward_contract_mw)
+                        - b * (scratch.firm_q_check[u.firm_id]
+                            - fleet.firms[u.firm_id].forward_contract_mw)
                 } else {
                     p_chk
                 };
-                let mc_i = u.marginal_cost_at(q[i]);
+                let mc_i = u.marginal_cost_at(scratch.q[i]);
                 let lam_i = (mr_i - mc_i).max(0.0);
-                let r1 = q[i].min(mc_i + lam_i - mr_i).abs();
-                let r2 = lam_i.min(u.capacity_mw - q[i]).abs();
+                let r1 = scratch.q[i].min(mc_i + lam_i - mr_i).abs();
+                let r2 = lam_i.min(u.capacity_mw - scratch.q[i]).abs();
                 kkt_chk = kkt_chk.max(r1).max(r2);
             }
             if kkt_chk <= config.tolerance {
@@ -1567,31 +1715,31 @@ fn solve_single_node_ibr(
         }
     }
 
-    let q_tot = compensated_sum_unrolled_4(&q);
-    let mut firm_q_exact = vec![0.0_f64; n_firms];
-    for (i, &qi) in q.iter().enumerate() {
-        if is_unit_strategic(fleet, i, model_strategic) {
-            firm_q_exact[fleet.units[i].firm_id] += qi;
+    let q_tot = compensated_sum_unrolled_4(&scratch.q);
+    scratch.firm_q_check.fill(0.0);
+    for (i, &qi) in scratch.q.iter().enumerate() {
+        if ctx.strat_flags[i] {
+            scratch.firm_q_check[fleet.units[i].firm_id] += qi;
         }
     }
     let p_clear = a - b * (q_tot + config.exogenous_fringe_mw);
 
-    let mut lambdas = vec![0.0_f64; g];
+    scratch.lambdas.resize(g, 0.0);
     let mut max_kkt = 0.0_f64;
     for (i, u) in fleet.units.iter().enumerate() {
-        let strat_i = is_unit_strategic(fleet, i, model_strategic);
-        let mr_i = if strat_i {
-            p_clear - b * (firm_q_exact[u.firm_id] - fleet.firms[u.firm_id].forward_contract_mw)
+        let mr_i = if ctx.strat_flags[i] {
+            p_clear
+                - b * (scratch.firm_q_check[u.firm_id] - fleet.firms[u.firm_id].forward_contract_mw)
         } else {
             p_clear
         };
-        let mc_i = u.marginal_cost_at(q[i]);
+        let mc_i = u.marginal_cost_at(scratch.q[i]);
         let lam_i = (mr_i - mc_i).max(0.0);
-        lambdas[i] = lam_i;
+        scratch.lambdas[i] = lam_i;
 
         let w_qi = mc_i + lam_i - mr_i;
-        let w_li = u.capacity_mw - q[i];
-        let r1 = q[i].min(w_qi).abs();
+        let w_li = u.capacity_mw - scratch.q[i];
+        let r1 = scratch.q[i].min(w_qi).abs();
         let r2 = lam_i.min(w_li).abs();
         if r1 > max_kkt {
             max_kkt = r1;
@@ -1601,7 +1749,12 @@ fn solve_single_node_ibr(
         }
     }
 
-    Ok((q, lambdas, max_kkt, iterations))
+    (
+        scratch.q.clone(),
+        scratch.lambdas.clone(),
+        max_kkt,
+        iterations,
+    )
 }
 
 #[allow(clippy::too_many_arguments)]
